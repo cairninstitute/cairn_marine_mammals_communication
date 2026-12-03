@@ -123,6 +123,25 @@ torchrun --nproc_per_node=8 scripts/train_megatron.py configs/megatron/gpt_moe_l
 sbatch --nodes=2 --gres=gpu:8 scripts/launch_slurm.sh configs/megatron/gpt_moe_large.yaml
 ```
 
+## Available configurations
+
+Six configs ship in `configs/megatron/` (3 backbones × 2 scales). All use
+`vocab_size: 9219` (the flattened DAC stream). `small` = single-GPU-friendly,
+BF16; `large` = cluster-scale, 128K context, FP8.
+
+| Config | Layers × hidden (heads, ffn) | Seq len | MoE | Parallelism TP/PP/CP/EP (min GPUs) | Precision | ~Params | Tested |
+| :--- | :--- | ---: | :--- | :--- | :--- | ---: | :--- |
+| `nemotron_dense_small` | 12 × 768 (12, 3072) | 8192 | — | 1/1/1/1 (1) | bf16 | 98M* | ✅ full pretrain |
+| `nemotron_dense_large` | 24 × 2048 (16, 8192) | 131072 | — | 2/1/4/1 (8) | fp8 | ~1.2B | ❌ |
+| `gpt_moe_small` | 12 × 768 (12, 3072) | 8192 | 8 experts, top-2 | 1/1/1/1 (1) | bf16 | 155M* | ✅ full pretrain |
+| `gpt_moe_large` | 24 × 2048 (16, 8192) | 131072 | 16 experts, top-2 | 2/1/4/8 (≥64) | fp8 | several B | ❌ |
+| `nemotron_h_nano_small` | Nano recipe defaults (Mamba+attn+MoE) | 8192 | recipe | 1/1/1/1 (1) | bf16 | recipe | ❌ (needs Mamba kernels) |
+| `nemotron_h_nano_large` | Nano recipe defaults | 131072 | recipe | 2/1/2/8 (≥16) | fp8 | recipe | ❌ |
+
+\* measured; `large`/Nano figures are estimates. For `nemotron_h_nano`, depth/width
+come from the Megatron-Bridge Nano recipe — only `vocab_size` and `seq_length` are
+overridden. See "Validated run" below for exactly what has and hasn't been run.
+
 ## Configuration reference
 
 A config is one YAML in `configs/megatron/`. To change a run you **edit the YAML**
@@ -179,6 +198,17 @@ output:
 Only `backbone`, `model.vocab_size`, `model.seq_length`, `data.data_path`, and the
 `parallelism`/`precision` blocks are commonly edited. Everything with "optional"
 has a working default in `megatron_recipe.py`.
+
+To make a variant, copy a shipped config and edit it — no code changes needed:
+
+```bash
+cp configs/megatron/nemotron_dense_small.yaml configs/megatron/my_dense_tp4.yaml
+# edit in my_dense_tp4.yaml:
+#   precision.mode: fp8                          # H100+
+#   parallelism.tensor_model_parallel_size: 4    # others stay 1
+#   data.data_path: data/megatron/<your_export>
+GPUS_PER_NODE=4 sbatch --nodes=1 --gres=gpu:4 scripts/launch_slurm.sh configs/megatron/my_dense_tp4.yaml
+```
 
 ## Parallelism & SLURM
 
