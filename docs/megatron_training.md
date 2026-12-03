@@ -38,28 +38,50 @@ is available, with no code change.
 
 ## Setup (full stack)
 
-`megatron-core` and `megatron-bridge` are pure-Python wheels, but the track's
-model layers pull **source-only CUDA packages** — Transformer Engine (FP8/FP4),
-and for the Nemotron-H backbone mamba-ssm / causal-conv1d / fast-hadamard-
-transform. These compile with `nvcc`, so a **CUDA toolkit is required**.
+### Route A — NeMo container (recommended; everything prebuilt, zero dependency work)
 
-> ⚠️ The PyPI `nvidia-cuda-nvcc-cu12` wheel ships only `ptxas`, **not** the
-> `nvcc` driver — pip wheels alone cannot build these. You need a real toolkit
-> via one of the routes below. `scripts/setup_cuda_toolkit.sh` detects `nvcc`,
-> sets `CUDA_HOME` + the Blackwell arch, and verifies a compile; it aborts
-> loudly if only `ptxas` is present.
+Use **`nvcr.io/nvidia/nemo:26.10`**. It ships exactly the stack this code targets,
+all matched by NVIDIA and already compiled — no pip installs, no `nvcc` builds:
 
-### Route A — NGC container (recommended; `nvcc` + TE prebuilt, no builds)
+| Component | Version in `nemo:26.10` |
+| :--- | :--- |
+| `megatron-bridge` | 0.7.1 (matches `megatron_recipe.py`) |
+| `megatron-core` | 0.20.1 |
+| `transformer-engine` | 2.21.0 |
+| `mamba-ssm` / `causal-conv1d` / `fast-hadamard-transform` | 2.3.1 / 1.7.0 / 1.1.0 (Nemotron-H kernels) |
+| `nvidia-modelopt`, `megatron-energon` | present, compatible |
 
 ```bash
-docker run --gpus all -it --rm -v "$PWD":/work -w /work \
-    nvcr.io/nvidia/pytorch:25.09-py3 bash
-# inside: TE is already present; add the pure-Python bridge/core:
-pip install megatron-bridge megatron-core
+docker run --gpus all -it --rm --ipc=host --ulimit memlock=-1 --ulimit stack=67108864 \
+    -v "$PWD":/work -w /work -e PYTHONPATH=/work \
+    nvcr.io/nvidia/nemo:26.10 bash
+# inside — nothing to install:
+torchrun --nproc_per_node=1 scripts/train_megatron.py configs/megatron/nemotron_dense_small.yaml
 ```
 
-Requires the NVIDIA Container Toolkit (CDI) configured on the host so `--gpus all`
-exposes the GPU. The container ships the full CUDA toolkit and a matching TE.
+Requires the NVIDIA Container Toolkit on the host so `--gpus all` exposes the GPU.
+On SLURM, use enroot/pyxis (`--container-image=nvcr.io#nvidia/nemo:26.10`).
+
+**Pin to this tag.** The bundled `megatron-bridge` version moves with the NeMo
+tag, and this code targets the `0.7.1` API — older tags (e.g. `25.09` ships
+`0.1.0rc4`) will not work without code changes. If you move tags, re-check the
+versions above.
+
+### Routes B–D — bare metal (only if you can't use the NeMo container)
+
+These build the source-only CUDA packages (TE, and for Nemotron-H mamba-ssm /
+causal-conv1d / fast-hadamard-transform) yourself, so a **CUDA toolkit is
+required**.
+
+> ⚠️ The PyPI `nvidia-cuda-nvcc-cu12` wheel ships only `ptxas`, **not** the
+> `nvcc` driver — pip wheels alone cannot build these. `scripts/setup_cuda_toolkit.sh`
+> detects `nvcc`, sets `CUDA_HOME` + the Blackwell arch, verifies a compile, and
+> aborts loudly if only `ptxas` is present. Note `fast-hadamard-transform`'s PyPI
+> sdist fails to build — another reason to prefer the NeMo container.
+
+A plain NGC `pytorch` container (`nvcr.io/nvidia/pytorch:<tag>`) has `nvcc` + TE
+but needs `pip install megatron-bridge megatron-core` and the modelopt/Makefile
+workarounds in "Reproduction gotchas" below.
 
 ### Route B — conda / micromamba (no root, bare metal)
 
@@ -113,8 +135,8 @@ Backbones: `nemotron_dense` (plain decoder), `gpt_moe` (Megatron-Core MoE),
 context, FP8, real parallelism).
 
 ```bash
-# single-GPU smoke test
-python scripts/train_megatron.py configs/megatron/nemotron_dense_small.yaml
+# single-GPU smoke test (torchrun even for 1 proc — pretrain() needs torch.distributed)
+torchrun --nproc_per_node=1 scripts/train_megatron.py configs/megatron/nemotron_dense_small.yaml
 
 # one node, 8 GPUs
 torchrun --nproc_per_node=8 scripts/train_megatron.py configs/megatron/gpt_moe_large.yaml
@@ -319,6 +341,27 @@ need fewer):
   set `provider._pg_collection = ProcessGroupCollection.use_mpu_process_groups()`,
   and set `gradient_accumulation_fusion=False` (the DDP wrapper otherwise supplies
   `main_grad`). `pretrain()` handles all three for you.
+
+## Validated in the supported container (`nemo:26.10`, RTX 5070 Ti / Blackwell)
+
+Re-run in the recommended NeMo container with **no installs, no builds, and none
+of the pytorch-container workarounds** (modelopt upgrade / Makefile / TE shim /
+`--forward-step` were all unnecessary):
+
+- `build_config()` builds a real ConfigContainer for **all three** backbones —
+  `nemotron_dense` and `gpt_moe` (`GPTModelProvider`) and `nemotron_h_nano`
+  (`HybridModelProvider`, full Nano preset: 52 layers, 128 experts).
+- Full `pretrain()` of `nemotron_dense_small` (98.4M) and `gpt_moe_small`
+  (155.2M, 8 experts) at shipped dims — RC=0, `torch_dist` checkpoints saved.
+- The Mamba kernels (`mamba-ssm`, `causal-conv1d`, `fast-hadamard-transform`) are
+  present and import.
+
+**Nemotron-H training was not run on this single 16 GB card:** the Nano preset is
+cluster-scale (52 layers / 128 experts, well over 10B params), and shrinking a
+preset to single-GPU size fights its internal MoE/hybrid-pattern invariants.
+Run it at preset scale on the multi-GPU cluster (it is the long-context backbone
+this track exists for). Everything needed for that is present and matched in
+`nemo:26.10`.
 
 ## Version caveat
 
