@@ -1,0 +1,229 @@
+"""Build a Megatron-Bridge ConfigContainer from a Project DoLittle YAML config.
+
+Part of the opt-in Megatron/Nemotron training track
+(docs/rfcs/megatron-nemotron-track-rfc.md). This module is deliberately isolated
+from the custom model and trainer: it is only imported by
+scripts/train_megatron.py and never by scripts/train.py or src/training/trainer.py.
+
+It maps a YAML config (see configs/megatron/*.yaml) onto Megatron-Bridge objects:
+one of three backbones (``nemotron_dense``, ``gpt_moe``, ``nemotron_h_nano``),
+a parallelism layout (TP/PP/CP/EP), and a precision recipe (bf16 / fp8 / nvfp4).
+
+API-version note: validated against megatron-bridge 0.7.1 (NGC pytorch:25.09,
+Transformer Engine 2.7) on 2026-12-02. Confirmed there: GPTModelProvider lives at
+``megatron.bridge.models``; the GPT pretraining dataset config is
+``GPTDatasetConfig``; precision recipes resolve through
+``megatron.bridge.training.mixed_precision.MIXED_PRECISION_RECIPES``; ``pretrain``
+is at ``megatron.bridge.training.pretrain``. All Megatron-Bridge imports are kept
+lazy so this module imports and unit-tests (parsing, dispatch) without the
+framework present.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+# Friendly precision name -> Megatron-Bridge named mixed-precision recipe.
+# Hopper (H100) supports bf16 and fp8; nvfp4 requires Blackwell (see RFC).
+_PRECISION_RECIPES = {
+    "bf16": "bf16_mixed",
+    "fp8": "bf16_with_fp8_current_scaling_mixed",
+    "nvfp4": "bf16_with_nvfp4_mixed",
+}
+
+_BACKBONES = ("nemotron_dense", "gpt_moe", "nemotron_h_nano")
+
+
+def _resolve_precision(precision: dict | None):
+    """Return a Megatron-Bridge ``MixedPrecisionConfig`` for the requested mode.
+
+    Accepts a friendly name (bf16/fp8/nvfp4) via ``precision.mode`` or a raw
+    Megatron-Bridge recipe name via ``precision.recipe``. Resolves through
+    ``MIXED_PRECISION_RECIPES`` (validated against megatron-bridge 0.7.1).
+    """
+    from megatron.bridge.training.mixed_precision import MIXED_PRECISION_RECIPES
+
+    precision = precision or {}
+    if precision.get("recipe"):
+        name = precision["recipe"]
+    else:
+        mode = precision.get("mode", "bf16")
+        if mode not in _PRECISION_RECIPES:
+            raise ValueError(
+                f"Unknown precision.mode {mode!r}; expected one of {sorted(_PRECISION_RECIPES)} "
+                f"or set precision.recipe to a Megatron-Bridge recipe name directly."
+            )
+        name = _PRECISION_RECIPES[mode]
+
+    recipe = MIXED_PRECISION_RECIPES[name]
+    return recipe() if callable(recipe) else recipe
+
+
+def _parallelism_kwargs(cfg: dict) -> dict:
+    """Extract TP/PP/CP/EP from the ``parallelism`` section (defaults = 1)."""
+    p = cfg.get("parallelism", {}) or {}
+    return dict(
+        tensor_model_parallel_size=p.get("tensor_model_parallel_size", 1),
+        pipeline_model_parallel_size=p.get("pipeline_model_parallel_size", 1),
+        context_parallel_size=p.get("context_parallel_size", 1),
+        expert_model_parallel_size=p.get("expert_model_parallel_size", 1),
+    )
+
+
+def _gpt_model_provider(cfg: dict, moe: bool):
+    """Build a GPTModelProvider for the dense or MoE backbone."""
+    from megatron.bridge.models import GPTModelProvider
+
+    m = cfg["model"]
+    kwargs: dict[str, Any] = dict(
+        num_layers=m["num_layers"],
+        hidden_size=m["hidden_size"],
+        num_attention_heads=m["num_attention_heads"],
+        seq_length=m["seq_length"],
+        vocab_size=m["vocab_size"],
+        **_parallelism_kwargs(cfg),
+    )
+    if "ffn_hidden_size" in m:
+        kwargs["ffn_hidden_size"] = m["ffn_hidden_size"]
+    if moe:
+        # Megatron-Core MoE fields (mirrors the custom model's expert routing).
+        kwargs.update(
+            num_moe_experts=m["num_moe_experts"],
+            moe_router_topk=m.get("moe_router_topk", 2),
+        )
+        if "moe_ffn_hidden_size" in m:
+            kwargs["moe_ffn_hidden_size"] = m["moe_ffn_hidden_size"]
+    return GPTModelProvider(**kwargs)
+
+
+def _nemotron_h_container(cfg: dict):
+    """Build a ConfigContainer from the Nemotron-H (hybrid Mamba) recipe helper.
+
+    The exact recipe symbol varies by Megatron-Bridge version, so resolve a
+    ``*pretrain_config`` callable from the nemotronh recipes module rather than
+    hardcoding a name, and fail with the available names listed if none matches.
+    """
+    from megatron.bridge.recipes import nemotronh as _nh
+
+    candidates = [
+        name for name in dir(_nh)
+        if name.endswith("pretrain_config") and callable(getattr(_nh, name))
+    ]
+    if not candidates:
+        raise RuntimeError(
+            "No *pretrain_config helper found in megatron.bridge.recipes.nemotronh; "
+            "check the installed Megatron-Bridge version."
+        )
+    # Prefer a 'nano' variant (smallest Nemotron-H), else the first available.
+    name = next((c for c in candidates if "nano" in c), candidates[0])
+    recipe_fn = getattr(_nh, name)
+
+    container = recipe_fn(**_parallelism_kwargs(cfg))
+    # Override what the recipe can't know about: our vocab, context, and data.
+    m = cfg["model"]
+    container.model.vocab_size = m["vocab_size"]
+    container.model.seq_length = m["seq_length"]
+    return container
+
+
+def build_config(cfg: dict):
+    """Build and return a Megatron-Bridge ConfigContainer from a parsed YAML dict."""
+    backbone = cfg.get("backbone")
+    if backbone not in _BACKBONES:
+        raise ValueError(f"backbone must be one of {_BACKBONES}, got {backbone!r}")
+
+    from megatron.bridge.training.config import (
+        CheckpointConfig,
+        ConfigContainer,
+        DistributedInitConfig,
+        GPTDatasetConfig,
+        LoggerConfig,
+        OptimizerConfig,
+        SchedulerConfig,
+        TokenizerConfig,
+        TrainingConfig,
+    )
+
+    t = cfg.get("training", {})
+    data_path = cfg["data"]["data_path"]
+    seq_len = cfg["model"]["seq_length"]
+    output_dir = cfg.get("output", {}).get("dir", f"runs/megatron_{backbone}")
+
+    def _dataset():
+        # Single exported prefix -> blend with weight 1.0. The flattened whale
+        # tokens carry their own SEP/gap boundaries, so a NullTokenizer sized to
+        # the vocab supplies the eod id GPTDataset needs (no text tokenizer).
+        # NOTE: the tokenizer wiring below is the one part not yet validated end
+        # to end against pretrain(); see docs/megatron_training.md.
+        return GPTDatasetConfig(
+            random_seed=cfg.get("training", {}).get("seed", 1234),
+            sequence_length=seq_len,
+            seq_length=seq_len,
+            dataloader_type=cfg["data"].get("dataloader_type", "single"),
+            blend=([data_path], [1.0]),
+            split=cfg["data"].get("split", "99,1,0"),
+            # GPTDataset packing flags: our flattened stream carries its own
+            # SEP/gap boundaries, so we don't reset position/attention per doc.
+            reset_position_ids=False,
+            reset_attention_mask=False,
+            eod_mask_loss=False,
+        )
+
+    def _tokenizer():
+        return TokenizerConfig(
+            tokenizer_type="NullTokenizer",
+            vocab_size=cfg["model"]["vocab_size"],
+        )
+
+    train_cfg = TrainingConfig(
+        train_iters=t.get("train_iters", 10000),
+        micro_batch_size=t.get("micro_batch_size", 1),
+        global_batch_size=t.get("global_batch_size", 32),
+    )
+
+    lr = float(t.get("lr", 3e-4))
+    min_lr = float(t.get("min_lr", lr * 0.1))
+    wd = float(t.get("weight_decay", 0.1))
+    warmup = int(t.get("warmup_iters", max(1, t.get("train_iters", 10000) // 100)))
+
+    def _optimizer():
+        return OptimizerConfig(
+            optimizer="adam", lr=lr, min_lr=min_lr, weight_decay=wd,
+            adam_beta1=0.9, adam_beta2=0.95, bf16=True,
+            use_distributed_optimizer=True,
+        )
+
+    def _scheduler():
+        return SchedulerConfig(
+            lr_decay_style="cosine",
+            lr_decay_iters=t.get("train_iters", 10000),
+            lr_warmup_iters=warmup,
+            start_weight_decay=wd, end_weight_decay=wd,
+            weight_decay_incr_style="constant",
+        )
+
+    if backbone == "nemotron_h_nano":
+        container = _nemotron_h_container(cfg)
+        container.dataset = _dataset()
+        container.tokenizer = _tokenizer()
+        container.train = train_cfg
+        container.checkpoint = CheckpointConfig(save=output_dir)
+        container.mixed_precision = _resolve_precision(cfg.get("precision"))
+        return container
+
+    moe = backbone == "gpt_moe"
+    model_provider = _gpt_model_provider(cfg, moe=moe)
+
+    return ConfigContainer(
+        model=model_provider,
+        train=train_cfg,
+        dataset=_dataset(),
+        optimizer=_optimizer(),
+        scheduler=_scheduler(),
+        logger=LoggerConfig(),
+        tokenizer=_tokenizer(),
+        checkpoint=CheckpointConfig(save=output_dir),
+        dist=DistributedInitConfig(),
+        mixed_precision=_resolve_precision(cfg.get("precision")),
+    )

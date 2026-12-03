@@ -1,0 +1,308 @@
+# Megatron/Nemotron training track
+
+An **opt-in, experimental** training track built on NVIDIA
+[Megatron-Bridge](https://github.com/NVIDIA-NeMo/Megatron-Bridge) (over
+Megatron-Core and Transformer Engine). It adds multiple parallelism modes
+(tensor / pipeline / context / expert) and low-precision compute (FP8, NVFP4) on
+stock Nemotron / Megatron backbones, trained from scratch on the existing whale
+tokens.
+
+This track is **separate from and complementary to** the custom model and its
+DistributedDataParallel path (see [the parallelization RFC](rfcs/paralleization-rfc.md),
+PR #1). It does not modify or import `scripts/train.py`, `src/training/trainer.py`,
+or `src/training/distributed.py`. The rationale, options, and kill criterion are
+in [the track RFC](rfcs/megatron-nemotron-track-rfc.md). **It is proposed, not
+accepted** — circulate the RFC before relying on this.
+
+## When to use which track
+
+| Goal | Track |
+| :--- | :--- |
+| Scale/extend the released custom model (NSA, Muon, MoE bias routing) | Custom + DDP (PR #1) |
+| TP/PP/EP parallelism or FP8/FP4 compute on a standard architecture | This track |
+
+## Hardware and precision
+
+Low-precision compute is gated by GPU generation (Transformer Engine):
+
+| `precision.mode` | Recipe | Runs on |
+| :--- | :--- | :--- |
+| `bf16` (default) | `bf16_mixed` | any CUDA GPU |
+| `fp8` | `bf16_with_fp8_current_scaling_mixed` | **Hopper (H100) or newer** |
+| `nvfp4` | `bf16_with_nvfp4_mixed` | **Blackwell (B200/GB200) + TE ≥ 2.7 only** |
+
+The team's Oregon State CoE HPC nodes are 8× H100 (Hopper), so the realistic
+low-bit path there is **FP8**. The `nvfp4` configs are included and ready, but
+**cannot be validated on H100** — they become usable the day Blackwell hardware
+is available, with no code change.
+
+## Setup (full stack)
+
+`megatron-core` and `megatron-bridge` are pure-Python wheels, but the track's
+model layers pull **source-only CUDA packages** — Transformer Engine (FP8/FP4),
+and for the Nemotron-H backbone mamba-ssm / causal-conv1d / fast-hadamard-
+transform. These compile with `nvcc`, so a **CUDA toolkit is required**.
+
+> ⚠️ The PyPI `nvidia-cuda-nvcc-cu12` wheel ships only `ptxas`, **not** the
+> `nvcc` driver — pip wheels alone cannot build these. You need a real toolkit
+> via one of the routes below. `scripts/setup_cuda_toolkit.sh` detects `nvcc`,
+> sets `CUDA_HOME` + the Blackwell arch, and verifies a compile; it aborts
+> loudly if only `ptxas` is present.
+
+### Route A — NGC container (recommended; `nvcc` + TE prebuilt, no builds)
+
+```bash
+docker run --gpus all -it --rm -v "$PWD":/work -w /work \
+    nvcr.io/nvidia/pytorch:25.09-py3 bash
+# inside: TE is already present; add the pure-Python bridge/core:
+pip install megatron-bridge megatron-core
+```
+
+Requires the NVIDIA Container Toolkit (CDI) configured on the host so `--gpus all`
+exposes the GPU. The container ships the full CUDA toolkit and a matching TE.
+
+### Route B — conda / micromamba (no root, bare metal)
+
+```bash
+micromamba install -c nvidia cuda-nvcc=12.8 cuda-cudart-dev cuda-cccl libcublas-dev
+source scripts/setup_cuda_toolkit.sh      # finds nvcc, exports CUDA_HOME, verifies
+pip install -e '.[megatron]'
+```
+
+### Route C — CUDA runfile to a user path (no root)
+
+```bash
+sh cuda_12.8.*_linux.run --toolkit --silent --toolkitpath="$HOME/cuda-12.8"
+export CUDA_HOME="$HOME/cuda-12.8"
+source scripts/setup_cuda_toolkit.sh
+pip install -e '.[megatron]'
+```
+
+### Route D — system toolkit (needs root)
+
+Install the distro CUDA toolkit (apt/yum) matching `torch.version.cuda`, then run
+`source scripts/setup_cuda_toolkit.sh` and `pip install -e '.[megatron]'`.
+
+Pick the CUDA version to match your torch build: `python -c "import torch;print(torch.version.cuda)"`.
+On Blackwell the script sets `TORCH_CUDA_ARCH_LIST=12.0` / `CUDA_ARCHITECTURES=120`
+so TE and the mamba kernels build for sm_120.
+
+## 1. Export the data (CPU, no framework)
+
+Megatron reads an indexed `.bin`/`.idx` dataset. Export reuses
+`AudioTokenDataset`, so the tokens are identical to what the custom trainer sees
+(9-codebook interleaving, +1024 per-codebook offsets, SEP/gap tokens,
+detector-score filter, adjacency-aware concat). One Megatron *document* is
+emitted per concat-group; Megatron handles sequence packing (no overlapping
+windows — matching the parallelization RFC's recommendation).
+
+```bash
+python scripts/export_megatron_dataset.py \
+    configs/audio_medium_nsa_moe_sanctsound_humpback_dac_9cb_128k.yaml \
+    --output-prefix data/megatron/sanctsound_humpback_dac_9cb
+```
+
+Any existing audio config works as the data source — only its `data` section and
+`model.vocab_size` are read.
+
+## 2. Train
+
+Backbones: `nemotron_dense` (plain decoder), `gpt_moe` (Megatron-Core MoE),
+`nemotron_h_nano` (hybrid Mamba+attention+MoE). Each has a `small` config
+(~85M, parallelism = 1, BF16 — runs today) and a `large` config (~1B+, long
+context, FP8, real parallelism).
+
+```bash
+# single-GPU smoke test
+python scripts/train_megatron.py configs/megatron/nemotron_dense_small.yaml
+
+# one node, 8 GPUs
+torchrun --nproc_per_node=8 scripts/train_megatron.py configs/megatron/gpt_moe_large.yaml
+
+# multi-node (SLURM)
+sbatch --nodes=2 --gres=gpu:8 scripts/launch_slurm.sh configs/megatron/gpt_moe_large.yaml
+```
+
+## Configuration reference
+
+A config is one YAML in `configs/megatron/`. To change a run you **edit the YAML**
+(or copy one to a new name) — `scripts/train_megatron.py` and
+`scripts/launch_slurm.sh` only take a config path; they read everything else from
+the file. Fields map directly onto `src/training/megatron_recipe.py`.
+
+```yaml
+backbone: nemotron_dense      # nemotron_dense | gpt_moe | nemotron_h_nano
+scale: small                  # label only (small|large); dimensions come from model:
+
+model:
+  vocab_size: 9219            # flattened DAC vocab — keep at 9219
+  seq_length: 8192            # tokens per sample (≈ seq/775 s of audio)
+  num_layers: 12
+  hidden_size: 768
+  num_attention_heads: 12     # must divide hidden_size
+  ffn_hidden_size: 3072
+  # gpt_moe only:
+  num_moe_experts: 8
+  moe_router_topk: 2
+  moe_ffn_hidden_size: 768
+  # nemotron_h_nano: omit the width fields — the recipe supplies them;
+  # only vocab_size and seq_length are overridden.
+
+parallelism:                  # see "Parallelism & SLURM" below for the sizing rule
+  tensor_model_parallel_size: 1       # TP: split each layer across GPUs
+  pipeline_model_parallel_size: 1     # PP: split layers into stages
+  context_parallel_size: 1            # CP: split the sequence (long context)
+  expert_model_parallel_size: 1       # EP: shard MoE experts (gpt_moe/H only)
+
+precision:
+  mode: bf16                  # bf16 (any GPU) | fp8 (Hopper+) | nvfp4 (Blackwell)
+  # or: recipe: <megatron-bridge recipe name>   # raw override, bypasses mode
+
+training:
+  train_iters: 20000
+  micro_batch_size: 1         # sequences per GPU per step
+  global_batch_size: 32       # total per optimizer step (see batch rule below)
+  lr: 3.0e-4                  # optional; defaults lr=3e-4, min_lr=lr*0.1, wd=0.1
+  warmup_iters: 200           # optional; default = train_iters // 100
+  weight_decay: 0.1           # optional
+  seed: 1234                  # optional
+
+data:
+  data_path: data/megatron/sanctsound_humpback_dac_9cb   # export prefix (no .bin/.idx)
+  split: "99,1,0"             # optional train,val,test %; use "100,0,0" for tiny sets
+  dataloader_type: single     # optional
+
+output:
+  dir: runs/megatron_nemotron_dense_small
+```
+
+Only `backbone`, `model.vocab_size`, `model.seq_length`, `data.data_path`, and the
+`parallelism`/`precision` blocks are commonly edited. Everything with "optional"
+has a working default in `megatron_recipe.py`.
+
+## Parallelism & SLURM
+
+Parallelism is **not** a launcher flag — it lives in the config's `parallelism:`
+block. The launcher only decides how many GPUs exist; the YAML decides how they
+are used. They must agree:
+
+```
+world_size = (--nodes) × GPUS_PER_NODE = TP × PP × CP × DP
+```
+
+- `DP` (data parallel) is **implicit**: `DP = world_size / (TP × PP × CP)`. It
+  must be a whole number ≥ 1.
+- For MoE, `EP` (expert parallel) must **divide `DP`**.
+- `global_batch_size` must be divisible by `DP × micro_batch_size` (the remainder
+  becomes gradient-accumulation steps).
+
+`scripts/launch_slurm.sh` takes `--nodes`/`--gres` from `sbatch` and
+`GPUS_PER_NODE` from the environment (default 8), then runs one `torchrun` per
+node. To run the *same* model at a *different* parallelism, edit the YAML's
+`parallelism:` block and resubmit — no launcher change.
+
+Worked examples (8 GPUs/node):
+
+```bash
+# 1 node, 8 GPUs, pure tensor parallel  → set TP=8, PP=CP=EP=1, DP=1
+#   parallelism: {tensor_model_parallel_size: 8, ...: 1}
+sbatch --nodes=1 --gres=gpu:8 scripts/launch_slurm.sh configs/megatron/nemotron_dense_large.yaml
+
+# 1 node, 8 GPUs, data parallel only    → TP=PP=CP=EP=1, DP=8
+#   parallelism: {all sizes: 1}   (global_batch_size must be divisible by 8)
+sbatch --nodes=1 --gres=gpu:8 scripts/launch_slurm.sh configs/megatron/nemotron_dense_small.yaml
+
+# 2 nodes, 16 GPUs, TP=4 × PP=2 → DP=2
+#   parallelism: {tensor_model_parallel_size: 4, pipeline_model_parallel_size: 2}
+sbatch --nodes=2 --gres=gpu:8 scripts/launch_slurm.sh configs/megatron/nemotron_dense_large.yaml
+
+# 2 nodes, 16 GPUs, MoE with TP=2 × CP=2 → DP=4, then EP=4
+#   parallelism: {tensor_model_parallel_size: 2, context_parallel_size: 2,
+#                 expert_model_parallel_size: 4}
+sbatch --nodes=2 --gres=gpu:8 scripts/launch_slurm.sh configs/megatron/gpt_moe_large.yaml
+
+# fewer than 8 GPUs/node: override GPUS_PER_NODE
+GPUS_PER_NODE=4 sbatch --nodes=1 --gres=gpu:4 scripts/launch_slurm.sh <config>
+```
+
+The shipped `large` configs already set non-trivial parallelism:
+`nemotron_dense_large` uses TP2/CP4 (TP·PP·CP = 8, so 8 GPUs → DP=1), while
+`gpt_moe_large` adds EP8, which requires DP divisible by 8 → **≥ 64 GPUs**
+(8 nodes). These are cluster-scale targets; drop EP (and TP/CP) to fit whatever
+you actually request — e.g. set `expert_model_parallel_size` to a value that
+divides your DP, or 1 to disable expert parallelism.
+
+## Verification (from the RFC)
+
+1. **Export round-trip** — exported tokens for a sample match `AudioTokenDataset`.
+2. **Dry build** — each config takes one fwd/bwd step on one GPU in BF16.
+3. **FP8 on H100** — stable ≥ 1,000 steps; record audio-seconds/GPU-hour.
+4. **Multi-node** — a `large` config across ≥ 2 nodes; checkpoints save/resume.
+5. **Comparison** — equal GPU-hours vs the custom+DDP baseline; compare NLL/sec.
+6. **NVFP4** — validate on Blackwell when available.
+
+## Validated run (2026-12-02, NGC pytorch:25.09, RTX 5070 Ti / Blackwell)
+
+Confirmed on real Blackwell hardware via Route A (container, TE 2.7.0 prebuilt):
+
+- Data export + round-trip (`.bin/.idx` ↔ `AudioTokenDataset`): **exact**.
+- `build_config()` builds a real `ConfigContainer` for the **dense** and
+  **gpt_moe** backbones (`GPTModelProvider` + `MixedPrecisionConfig` +
+  `GPTDatasetConfig` + `NullTokenizer`).
+- A **5-step FP8 train loop** (fwd+bwd+optimizer) ran through megatron-bridge's
+  `GPTModelProvider` on the exported tokens (`fp8="hybrid"`, `tensorwise`).
+- **Full `pretrain()` ran end to end** via `torchrun --nproc_per_node=1
+  scripts/train_megatron.py`: the real `GPTDataset` built **186 samples** from the
+  exported `.bin/.idx`, trained 5 iters with the FP8 distributed optimizer
+  (`fp8_param_gather=True`), and saved a `torch_dist` checkpoint at iter 5. This
+  exercises the real dataloader/sampler/`forward_step` path (on synthetic tokens
+  — swap in a real whale-token export to make it a real run).
+- **Both GPT backbones trained at their shipped `small` dimensions** (12 layers /
+  768-dim, seq 8192), single-GPU, full `pretrain()`, RC=0, checkpoint saved:
+  `nemotron_dense_small` (98.4M params) and `gpt_moe_small` (155.2M params,
+  8 experts, EP=1). `nemotron_h_nano` and the `large` configs (multi-GPU,
+  128K-context) remain unrun here.
+
+Reproduction gotchas found in this container (NGC 25.09; newer containers may
+need fewer):
+
+- **Upgrade modelopt:** the container ships `nvidia-modelopt` 0.33, but
+  megatron-bridge 0.7.1's `gpt_step`/`eval` need ≥ 0.48 — `pip install -U --no-deps
+  nvidia-modelopt`. (If you can't, `--forward-step src.training.megatron_forward:forward_step`
+  stubs the distillation import for `gpt_step` only.)
+- **Dataset helpers Makefile:** the pip `megatron-core` wheel ships the prebuilt
+  `helpers_cpp*.so` but not the `Makefile` that `initialize_megatron` runs; drop a
+  standard datasets `Makefile` in `megatron/core/datasets/` so `make` is a no-op.
+- **Tiny val splits churn:** with a very small dataset, a 1% validation split makes
+  `GPTDataset` spin building eval samples; for smoke tests use `split: "100,0,0"`.
+  Real whale data (hundreds of thousands of files) does not hit this.
+- **TE path shim:** megatron-core 0.20.1 imports `transformer_engine.pytorch.quantized_tensor`,
+  which TE 2.7.0 moved to `...pytorch.tensor.quantized_tensor`. If you hit this,
+  add a one-line compat module re-exporting `QuantizedTensor`.
+- **Skip the broken Mamba build for dense/MoE:** `pip install --no-deps megatron-bridge`
+  then add its pure-Python deps (`hydra-core omegaconf datasets accelerate
+  transformers`), avoiding `fast-hadamard-transform`'s source build.
+- **Nemotron-H** additionally needs `megatron-energon` and the Mamba/causal-conv1d
+  kernels (which require a working `nvcc`); use a container/toolchain where those
+  build.
+- **Standalone model build** (outside `pretrain()`): call `provider.finalize()`,
+  set `provider._pg_collection = ProcessGroupCollection.use_mpu_process_groups()`,
+  and set `gradient_accumulation_fusion=False` (the DDP wrapper otherwise supplies
+  `main_grad`). `pretrain()` handles all three for you.
+
+## Version caveat
+
+Megatron-Bridge's config API (field names on `ConfigContainer`,
+`GPTModelProvider`, `MixedPrecisionConfig`, and the Nemotron-H recipe symbol)
+moves between releases. `src/training/megatron_recipe.py` targets the field
+names documented at the time of writing and resolves the Nemotron-H recipe and
+the `forward_step` function defensively. Confirm these against your installed
+version before the first real run (RFC verification item). `train_megatron.py`
+accepts `--forward-step module.path:function` to override without editing code.
+
+## What does not carry over
+
+The custom NSA compressed attention, the Muon optimizer, and DeepSeek-style MoE
+bias routing are not part of Megatron-Core. This track uses stock attention,
+Megatron's distributed optimizer, and standard MoE routing. The custom model
+remains the home for that research.

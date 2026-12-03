@@ -1,0 +1,34 @@
+# Megatron/Nemotron track — Nemotron-H Nano (hybrid Mamba+attn+MoE), LARGE
+#
+# Opt-in track; see docs/rfcs/megatron-nemotron-track-rfc.md.
+# 128K context. Mamba layers scale linearly in sequence length, so context
+# parallelism is lighter here than for the pure-attention dense/MoE backbones;
+# tensor + expert parallelism carry the model-size scaling. FP8 on Hopper;
+# nvfp4 on Blackwell.
+
+backbone: nemotron_h_nano
+scale: large
+
+model:
+  vocab_size: 9219
+  seq_length: 131072
+
+parallelism:
+  tensor_model_parallel_size: 2
+  pipeline_model_parallel_size: 1
+  context_parallel_size: 2
+  expert_model_parallel_size: 8
+
+precision:
+  mode: fp8
+
+training:
+  train_iters: 100000
+  micro_batch_size: 1
+  global_batch_size: 64
+
+data:
+  data_path: data/megatron/sanctsound_humpback_dac_9cb
+
+output:
+  dir: runs/megatron_nemotron_h_nano_large
