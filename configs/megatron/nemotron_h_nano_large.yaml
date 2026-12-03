@@ -10,6 +10,7 @@ backbone: nemotron_h_nano
 scale: large
 
 model:
+  recipe: nemotron_3_nano_pretrain_config   # megatron.bridge.recipes.nemotronh preset
   vocab_size: 9219
   seq_length: 131072
 

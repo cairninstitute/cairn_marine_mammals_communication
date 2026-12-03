@@ -98,11 +98,16 @@ def _gpt_model_provider(cfg: dict, moe: bool):
 
 
 def _nemotron_h_container(cfg: dict):
-    """Build a ConfigContainer from the Nemotron-H (hybrid Mamba) recipe helper.
+    """Build a ConfigContainer from a Nemotron-H (hybrid Mamba) preset recipe.
 
-    The exact recipe symbol varies by Megatron-Bridge version, so resolve a
-    ``*pretrain_config`` callable from the nemotronh recipes module rather than
-    hardcoding a name, and fail with the available names listed if none matches.
+    The nemotronh recipes are hardware/size *presets* (e.g.
+    ``nemotron_3_nano_pretrain_config``) that return a fully-built ConfigContainer
+    and take no required args — they do NOT accept parallelism kwargs. So we call
+    the chosen preset, then apply our vocab/context/parallelism as attribute
+    overrides. Pick the preset via ``model.recipe`` in the YAML; default to the
+    base Nano. The hybrid Mamba layers additionally require the mamba-ssm /
+    causal-conv1d / fast-hadamard-transform CUDA kernels to build at provide()/
+    pretrain() time (see docs/megatron_training.md).
     """
     from megatron.bridge.recipes import nemotronh as _nh
 
@@ -115,15 +120,28 @@ def _nemotron_h_container(cfg: dict):
             "No *pretrain_config helper found in megatron.bridge.recipes.nemotronh; "
             "check the installed Megatron-Bridge version."
         )
-    # Prefer a 'nano' variant (smallest Nemotron-H), else the first available.
-    name = next((c for c in candidates if "nano" in c), candidates[0])
-    recipe_fn = getattr(_nh, name)
 
-    container = recipe_fn(**_parallelism_kwargs(cfg))
-    # Override what the recipe can't know about: our vocab, context, and data.
+    requested = (cfg.get("model") or {}).get("recipe") or cfg.get("recipe")
+    if requested:
+        if requested not in candidates:
+            raise ValueError(
+                f"recipe {requested!r} not in megatron.bridge.recipes.nemotronh; "
+                f"available: {sorted(candidates)}"
+            )
+        name = requested
+    else:
+        # Prefer the base Nano preset; else any 'nano'; else the first available.
+        name = next((c for c in candidates if c == "nemotron_3_nano_pretrain_config"),
+                    next((c for c in candidates if "nano" in c), candidates[0]))
+
+    container = getattr(_nh, name)()  # preset -> ConfigContainer, no required args
+
+    # Apply what the preset can't know about, as attribute overrides.
     m = cfg["model"]
     container.model.vocab_size = m["vocab_size"]
     container.model.seq_length = m["seq_length"]
+    for attr, val in _parallelism_kwargs(cfg).items():
+        setattr(container.model, attr, val)
     return container
 
 
