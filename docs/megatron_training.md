@@ -29,7 +29,7 @@ Low-precision compute is gated by GPU generation (Transformer Engine):
 | :--- | :--- | :--- |
 | `bf16` (default) | `bf16_mixed` | any CUDA GPU |
 | `fp8` | `bf16_with_fp8_current_scaling_mixed` | **Hopper (H100) or newer** |
-| `nvfp4` | `bf16_with_nvfp4_mixed` | **Blackwell (B200/GB200) + TE ≥ 2.7 only** |
+| `nvfp4` | `bf16_with_nvfp4_mixed` | **datacenter Blackwell (B200/GB200, SM100); consumer Blackwell (SM120/121) needs TE ≥ 2.22** — see "Precision: measured results & NVFP4 status" |
 
 The team's Oregon State CoE HPC nodes are 8× H100 (Hopper), so the realistic
 low-bit path there is **FP8**. The `nvfp4` configs are included and ready, but
@@ -391,6 +391,43 @@ preset to single-GPU size fights its internal MoE/hybrid-pattern invariants.
 Run it at preset scale on the multi-GPU cluster (it is the long-context backbone
 this track exists for). Everything needed for that is present and matched in
 `nemo:26.10`.
+
+## Precision: measured results & NVFP4 status
+
+Real-data runs of `nemotron_dense_small` (98.4M, seq 8192) on 2,668 real humpback
+files (55.9M tokens), single RTX 5070 Ti, 200 iters, same seed — in `nemo:26.10`:
+
+| precision | steady-state | loss (iter10 → iter200) |
+| :--- | ---: | :--- |
+| bf16 | 1190 ms/iter | 9.017 → 7.576 |
+| fp8  | 1042 ms/iter | 9.017 → 7.649 |
+
+**FP8 ≈ 1.14× faster (12.4%) with loss within +0.07 (~0.9%)** — essentially the
+same learning curve. The speedup grows with model size; at this 98M scale it is
+already positive. (Loss falling from ~9.13 = `ln(9219)` confirms the model learns
+real whale-token structure, vs the flat ~9.17 on synthetic random tokens.)
+
+**NVFP4 is currently blocked on consumer Blackwell (SM120/121, e.g. RTX 50-series)
+in `nemo:26.10`.** Training aborts in a TE kernel:
+`quantize_transpose_nvfp4.cuh ... Assertion failed: rht_matrix != nullptr.
+Columnwise RHT requires an RHT matrix.` This is a known NVIDIA Transformer Engine
+bug (the scale-type dispatch wrapper from TE #3325 discarded the RHT matrix on the
+SM120/121 path from #3300), **fixed upstream in TE PR
+[#3669](https://github.com/NVIDIA/TransformerEngine/pull/3669), shipping in TE
+≥ 2.22** — `nemo:26.10` has TE 2.21. There is no config workaround: Megatron-Core's
+call sites hardcode `NVFP4BlockScaling()`, so RHT can't be disabled from a config.
+
+Implications:
+- **H100 cluster (the students' HPC): unaffected** — Hopper uses FP8, not NVFP4.
+- **Datacenter Blackwell (SM100, B200/GB200): unaffected** by this SM12x-specific bug.
+- **Consumer Blackwell (SM120/121):** use a NeMo/TE build with **TE ≥ 2.22** for NVFP4.
+  Per TE's 2.22 support matrix, SM12x NVFP4 training runs with RHT (and stochastic
+  rounding) disabled.
+
+`precision.overrides` in the config can set any `MixedPrecisionConfig` attribute
+(e.g. `overrides: {fp4_recipe_attrs: {disable_rht: true}}`), but it cannot fix the
+above on `nemo:26.10` because the recipe is constructed in Megatron-Core, not from
+that config — it's useful on a fixed TE where the knob is honored.
 
 ## Version caveat
 

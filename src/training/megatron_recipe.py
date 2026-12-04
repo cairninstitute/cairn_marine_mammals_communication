@@ -41,6 +41,11 @@ def _resolve_precision(precision: dict | None):
     Accepts a friendly name (bf16/fp8/nvfp4) via ``precision.mode`` or a raw
     Megatron-Bridge recipe name via ``precision.recipe``. Resolves through
     ``MIXED_PRECISION_RECIPES`` (validated against megatron-bridge 0.7.1).
+
+    ``precision.overrides`` (a dict) is applied as attribute overrides on the
+    resulting MixedPrecisionConfig. Example — disable NVFP4's Random Hadamard
+    Transform (needed in some TE builds where the columnwise-RHT path lacks an
+    RHT matrix): ``overrides: {fp4_recipe_attrs: {disable_rht: true}}``.
     """
     from megatron.bridge.training.mixed_precision import MIXED_PRECISION_RECIPES
 
@@ -57,7 +62,10 @@ def _resolve_precision(precision: dict | None):
         name = _PRECISION_RECIPES[mode]
 
     recipe = MIXED_PRECISION_RECIPES[name]
-    return recipe() if callable(recipe) else recipe
+    mp = recipe() if callable(recipe) else recipe
+    for key, val in (precision.get("overrides") or {}).items():
+        setattr(mp, key, val)
+    return mp
 
 
 def _parallelism_kwargs(cfg: dict) -> dict:
@@ -239,7 +247,7 @@ def build_config(cfg: dict):
         dataset=_dataset(),
         optimizer=_optimizer(),
         scheduler=_scheduler(),
-        logger=LoggerConfig(),
+        logger=LoggerConfig(log_interval=t.get("log_interval", 10)),
         tokenizer=_tokenizer(),
         checkpoint=CheckpointConfig(save=output_dir),
         dist=DistributedInitConfig(),
