@@ -2,11 +2,13 @@
 """Entrypoint for the Megatron/Nemotron training track.
 
 Mirrors scripts/train.py's CLI shape but drives Megatron-Bridge instead of the
-custom trainer. Launched directly for a single process, or under
-torchrun / srun for multi-GPU and multi-node (see scripts/launch_slurm.sh).
+custom trainer. Run inside the supported NeMo container (nvcr.io/nvidia/nemo:26.10;
+see docs/megatron_training.md) under torchrun — even a single process, because
+Megatron-Bridge's pretrain() requires torch.distributed to be initialized. For
+multi-node, use scripts/launch_slurm.sh.
 
-    # single process (smoke test)
-    python scripts/train_megatron.py configs/megatron/nemotron_dense_small.yaml
+    # single GPU (smoke test) — torchrun, not plain python
+    torchrun --nproc_per_node=1 scripts/train_megatron.py configs/megatron/nemotron_dense_small.yaml
 
     # one node, 8 GPUs
     torchrun --nproc_per_node=8 scripts/train_megatron.py \

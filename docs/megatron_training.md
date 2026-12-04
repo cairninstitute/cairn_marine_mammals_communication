@@ -109,39 +109,46 @@ Pick the CUDA version to match your torch build: `python -c "import torch;print(
 On Blackwell the script sets `TORCH_CUDA_ARCH_LIST=12.0` / `CUDA_ARCHITECTURES=120`
 so TE and the mamba kernels build for sm_120.
 
-## 1. Export the data (CPU, no framework)
+All commands below assume you are **inside the NeMo container** (Route A) — either
+an interactive `docker run … nvcr.io/nvidia/nemo:26.10 bash` (single node) or via
+`scripts/launch_slurm.sh`, which starts the container for you (SLURM). Nothing to
+install.
 
-Megatron reads an indexed `.bin`/`.idx` dataset. Export reuses
-`AudioTokenDataset`, so the tokens are identical to what the custom trainer sees
-(9-codebook interleaving, +1024 per-codebook offsets, SEP/gap tokens,
-detector-score filter, adjacency-aware concat). One Megatron *document* is
-emitted per concat-group; Megatron handles sequence packing (no overlapping
-windows — matching the parallelization RFC's recommendation).
+## 1. Export the data (CPU; needs `megatron-core`, already in the container)
+
+Megatron reads an indexed `.bin`/`.idx` dataset. Export reuses `AudioTokenDataset`,
+so the tokens are identical to what the custom trainer sees (9-codebook
+interleaving, +1024 per-codebook offsets, SEP/gap tokens, detector-score filter,
+adjacency-aware concat). One Megatron *document* is emitted per concat-group;
+Megatron handles sequence packing (no overlapping windows — matching the
+parallelization RFC's recommendation).
 
 ```bash
+# inside the NeMo container, from the repo root (PYTHONPATH=/work)
 python scripts/export_megatron_dataset.py \
     configs/audio_medium_nsa_moe_sanctsound_humpback_dac_9cb_128k.yaml \
     --output-prefix data/megatron/sanctsound_humpback_dac_9cb
 ```
 
 Any existing audio config works as the data source — only its `data` section and
-`model.vocab_size` are read.
+`model.vocab_size` are read. Run once; then point a megatron config's
+`data.data_path` at the output prefix.
 
 ## 2. Train
 
 Backbones: `nemotron_dense` (plain decoder), `gpt_moe` (Megatron-Core MoE),
 `nemotron_h_nano` (hybrid Mamba+attention+MoE). Each has a `small` config
-(~85M, parallelism = 1, BF16 — runs today) and a `large` config (~1B+, long
-context, FP8, real parallelism).
+(~85–155M, single-GPU, BF16) and a `large` config (~1B+, long context, FP8,
+multi-GPU).
 
 ```bash
-# single-GPU smoke test (torchrun even for 1 proc — pretrain() needs torch.distributed)
+# single GPU, inside the container (torchrun even for 1 proc — pretrain() needs torch.distributed)
 torchrun --nproc_per_node=1 scripts/train_megatron.py configs/megatron/nemotron_dense_small.yaml
 
-# one node, 8 GPUs
+# one node, 8 GPUs, inside the container
 torchrun --nproc_per_node=8 scripts/train_megatron.py configs/megatron/gpt_moe_large.yaml
 
-# multi-node (SLURM)
+# multi-node via SLURM — launcher starts the NeMo container for you (no interactive shell)
 sbatch --nodes=2 --gres=gpu:8 scripts/launch_slurm.sh configs/megatron/gpt_moe_large.yaml
 ```
 
@@ -157,12 +164,15 @@ BF16; `large` = cluster-scale, 128K context, FP8.
 | `nemotron_dense_large` | 24 × 2048 (16, 8192) | 131072 | — | 2/1/4/1 (8) | fp8 | ~1.2B | ❌ |
 | `gpt_moe_small` | 12 × 768 (12, 3072) | 8192 | 8 experts, top-2 | 1/1/1/1 (1) | bf16 | 155M* | ✅ full pretrain |
 | `gpt_moe_large` | 24 × 2048 (16, 8192) | 131072 | 16 experts, top-2 | 2/1/4/8 (≥64) | fp8 | several B | ❌ |
-| `nemotron_h_nano_small` | Nano recipe defaults (Mamba+attn+MoE) | 8192 | recipe | 1/1/1/1 (1) | bf16 | recipe | ❌ (needs Mamba kernels) |
-| `nemotron_h_nano_large` | Nano recipe defaults | 131072 | recipe | 2/1/2/8 (≥16) | fp8 | recipe | ❌ |
+| `nemotron_h_nano_small` | Nano recipe (Mamba+attn+MoE); 52 × 2688, 128 exp | 8192 | recipe | 1/1/1/1 (1) | bf16 | >10B | ⚠ builds; run on cluster |
+| `nemotron_h_nano_large` | Nano recipe | 131072 | recipe | 2/1/2/8 (≥16) | fp8 | >10B | ⚠ builds; run on cluster |
 
-\* measured; `large`/Nano figures are estimates. For `nemotron_h_nano`, depth/width
-come from the Megatron-Bridge Nano recipe — only `vocab_size` and `seq_length` are
-overridden. See "Validated run" below for exactly what has and hasn't been run.
+\* measured; `large` figures are estimates. For `nemotron_h_nano`, depth/width come
+from the Megatron-Bridge Nano recipe (52 layers, 128 experts — a cluster-scale
+model); only `vocab_size` and `seq_length` are overridden. "⚠ builds" = the config
+constructs a real `HybridModelProvider` and the Mamba kernels are present in
+`nemo:26.10`, but the preset is too large to train on one 16 GB GPU — run it on
+the multi-GPU cluster. See "Validated in the supported container" below.
 
 ## Configuration reference
 
@@ -249,9 +259,11 @@ world_size = (--nodes) × GPUS_PER_NODE = TP × PP × CP × DP
   becomes gradient-accumulation steps).
 
 `scripts/launch_slurm.sh` takes `--nodes`/`--gres` from `sbatch` and
-`GPUS_PER_NODE` from the environment (default 8), then runs one `torchrun` per
-node. To run the *same* model at a *different* parallelism, edit the YAML's
-`parallelism:` block and resubmit — no launcher change.
+`GPUS_PER_NODE` from the environment (default 8), starts the NeMo container
+(`NEMO_IMAGE`, default `nvcr.io#nvidia/nemo:26.10`) on each node via pyxis,
+mounts the repo at `/work`, and runs one `torchrun` per node. Nothing is
+installed on the cluster. To run the *same* model at a *different* parallelism,
+edit the YAML's `parallelism:` block and resubmit — no launcher change.
 
 Worked examples (8 GPUs/node):
 
@@ -275,6 +287,23 @@ sbatch --nodes=2 --gres=gpu:8 scripts/launch_slurm.sh configs/megatron/gpt_moe_l
 
 # fewer than 8 GPUs/node: override GPUS_PER_NODE
 GPUS_PER_NODE=4 sbatch --nodes=1 --gres=gpu:4 scripts/launch_slurm.sh <config>
+
+# different container tag / prebuilt .sqsh:
+NEMO_IMAGE=/shared/images/nemo_26.10.sqsh sbatch --nodes=2 --gres=gpu:8 scripts/launch_slurm.sh <config>
+```
+
+### Running on SLURM without pyxis
+
+`launch_slurm.sh` uses pyxis (`--container-image`/`--container-mounts`), standard
+on NVIDIA HPC. If your cluster lacks it, run the container yourself per node with
+enroot or Singularity/Apptainer and invoke the same `torchrun … scripts/train_megatron.py`
+inside it. Minimal Apptainer example (one node):
+
+```bash
+apptainer exec --nv --bind "$PWD":/work --pwd /work \
+    docker://nvcr.io/nvidia/nemo:26.10 \
+    bash -c 'PYTHONPATH=/work torchrun --nproc_per_node=8 \
+             scripts/train_megatron.py configs/megatron/gpt_moe_large.yaml'
 ```
 
 The shipped `large` configs already set non-trivial parallelism:

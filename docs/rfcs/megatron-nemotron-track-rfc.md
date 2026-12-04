@@ -80,7 +80,13 @@ Add an optional dependency group and a self-contained track:
 - `src/training/megatron_recipe.py` — maps a YAML to a Megatron-Bridge recipe
   and `MixedPrecisionConfig`.
 - `scripts/train_megatron.py` — entrypoint mirroring the current CLI.
-- `scripts/launch_slurm.sh` (+ a k8s note) — multi-node launcher.
+- `scripts/launch_slurm.sh` — multi-node launcher that runs inside the supported
+  NeMo container via pyxis (no cluster-side installs).
+
+**Supported runtime:** the NeMo container `nvcr.io/nvidia/nemo:26.10`, which ships
+the matched, prebuilt stack (megatron-bridge 0.7.1, megatron-core 0.20.1,
+Transformer Engine 2.21, and the Nemotron-H Mamba kernels). Setup, config
+reference, and SLURM usage are in `docs/megatron_training.md`.
 
 **Backbones (all three supported):** `nemotron_dense` (plain decoder, simplest
 to run and debug, long context via CP), `gpt_moe` (Megatron-Core MoE, mirrors
