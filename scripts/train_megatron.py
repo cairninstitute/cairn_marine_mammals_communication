@@ -72,10 +72,46 @@ def main():
     container = build_config(cfg)
     forward_step = _resolve_forward_step(args.forward_step)
 
+    if (cfg.get("precision") or {}).get("disable_rht"):
+        _disable_nvfp4_rht()
+
     # Validated location in megatron-bridge 0.7.1.
     from megatron.bridge.training.pretrain import pretrain
 
     pretrain(container, forward_step)
+
+
+def _disable_nvfp4_rht():
+    """Opt-in NVFP4 workaround for consumer Blackwell (SM120/121) on TE < 2.22.
+
+    TE's columnwise Random Hadamard Transform path drops the RHT matrix on
+    SM120/121 (TE #3325 regression, fixed in #3669 / TE >= 2.22), aborting NVFP4
+    training with `rht_matrix != nullptr`. Megatron-Core hardcodes
+    `NVFP4BlockScaling()`, so RHT cannot be disabled from config — subclass it to
+    default `disable_rht=True` (the path TE 2.22 prescribes for SM12x anyway).
+    Enabled by `precision.disable_rht: true`. No-op / unneeded on datacenter
+    Blackwell (SM100) and on TE >= 2.22. See docs/megatron_training.md.
+    """
+    import transformer_engine.common.recipe as _r
+
+    orig = _r.NVFP4BlockScaling
+    if getattr(orig, "_dolittle_rht_disabled", False):
+        return
+
+    class _NVFP4NoRHT(orig):
+        _dolittle_rht_disabled = True
+
+        def __init__(self, *a, **k):
+            k.setdefault("disable_rht", True)
+            super().__init__(*a, **k)
+
+    # Masquerade as the original so checkpoint pickling resolves it: pickle looks
+    # up __module__.__qualname__, and we replace that attribute below to point here.
+    _NVFP4NoRHT.__name__ = orig.__name__
+    _NVFP4NoRHT.__qualname__ = getattr(orig, "__qualname__", orig.__name__)
+    _NVFP4NoRHT.__module__ = orig.__module__
+    _r.NVFP4BlockScaling = _NVFP4NoRHT
+    print("NVFP4: disable_rht=True (SM120/121 + TE<2.22 workaround)")
 
 
 if __name__ == "__main__":
