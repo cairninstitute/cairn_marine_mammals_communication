@@ -442,6 +442,33 @@ purely from config). Opt-in, off by default, and a no-op where unneeded.
 this on its own, because the recipe is constructed inside Megatron-Core, not from
 that config — hence the dedicated `disable_rht` flag.
 
+### Cross-model smoke results — low precision is GEMM-shape dependent
+
+Single RTX 5070 Ti, real humpback data, seq 2048, 60 iters, same seed. Throughput
+is relative to bf16 (>1 = faster); all precisions that ran reached matching loss.
+
+| model | params | bf16 | fp8 | nvfp4 |
+| :--- | ---: | ---: | ---: | ---: |
+| dense | 98M (seq 8192) | 1.00× | 1.14× | 1.16× |
+| dense | 487M | 1.00× | 1.09× | 1.26× |
+| gpt_moe (8 experts) | 155M | 1.00× | 0.91× | 0.56× |
+| nemotron_h (Mamba hybrid) | 258M | 1.00× | 0.84× | ✗ GEMM unsupported |
+
+**Takeaway: low precision only speeds up large dense GEMMs.** NVFP4 scales up with
+dense size (1.16× → 1.26×) but is *slower* on the small-expert MoE and fails on the
+narrow hybrid — quantization/dispatch overhead dominates small GEMMs, and NVFP4 is
+the most shape-sensitive (needs aligned dims). FP8 ran everywhere but only wins on
+large dense. At real cluster scale (large expert/attention GEMMs) the balance shifts
+toward low precision, but "faster" is never automatic — it depends on GEMM size.
+These are tiny smoke configs (seq 2048, 60 iters), not representative of convergence.
+
+**Nemotron-H on consumer Blackwell (SM120/121)** additionally needs, in the config's
+`model:` block: `moe_token_dispatcher_type: alltoall` and
+`moe_flex_dispatcher_backend: null` (the default HybridEP flex backend is unsupported
+on SM12x). Any `model.*` key in a config is now applied to the provider, so the
+cluster-scale Nano preset can be shrunk (narrow `hidden_size`, fewer
+`num_moe_experts`) to fit a single GPU for testing.
+
 ### Getting TE ≥ 2.22 (for RHT-enabled NVFP4 on SM12x)
 
 No released NGC container ships it yet. Options: pull the rolling `nvcr.io/nvidia/nemo:dev`

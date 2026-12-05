@@ -102,6 +102,13 @@ def _gpt_model_provider(cfg: dict, moe: bool):
         )
         if "moe_ffn_hidden_size" in m:
             kwargs["moe_ffn_hidden_size"] = m["moe_ffn_hidden_size"]
+    # Any remaining model.* key is passed through verbatim, so configs can set
+    # e.g. activation recompute (recompute_granularity/method/num_layers) needed
+    # to fit long context, or other TransformerConfig fields, without code edits.
+    _consumed = set(kwargs) | {"recipe"}
+    for attr, val in m.items():
+        if attr not in _consumed:
+            kwargs[attr] = val
     return GPTModelProvider(**kwargs)
 
 
@@ -144,10 +151,16 @@ def _nemotron_h_container(cfg: dict):
 
     container = getattr(_nh, name)()  # preset -> ConfigContainer, no required args
 
-    # Apply what the preset can't know about, as attribute overrides.
+    # Apply what the preset can't know about, as attribute overrides. Besides
+    # vocab/seq, any other model.* key is applied verbatim onto the provider, so
+    # the cluster-scale Nano preset can be shrunk to fit smaller setups (e.g.
+    # narrow hidden_size / fewer num_moe_experts) for single-GPU testing. Note:
+    # changing num_layers also requires a matching hybrid_layer_pattern.
     m = cfg["model"]
-    container.model.vocab_size = m["vocab_size"]
-    container.model.seq_length = m["seq_length"]
+    for attr, val in m.items():
+        if attr == "recipe":
+            continue
+        setattr(container.model, attr, val)
     for attr, val in _parallelism_kwargs(cfg).items():
         setattr(container.model, attr, val)
     return container
