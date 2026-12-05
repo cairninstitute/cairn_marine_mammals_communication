@@ -1,0 +1,37 @@
+# Megatron/Nemotron track — dense decoder, LARGE (~1.2B, long context)
+#
+# Opt-in track; see docs/rfcs/megatron-nemotron-track-rfc.md.
+# Sized so tensor + context parallelism pay off: 128K context over multiple
+# H100s. FP8 is the realistic low-bit path on Hopper; switch precision.mode to
+# nvfp4 only on Blackwell.
+
+backbone: nemotron_dense
+scale: large
+
+model:
+  vocab_size: 9219
+  seq_length: 131072        # 128K tokens ≈ 169s audio (matches the custom 128K config)
+  num_layers: 24
+  hidden_size: 2048
+  num_attention_heads: 16
+  ffn_hidden_size: 8192
+
+parallelism:
+  tensor_model_parallel_size: 2
+  pipeline_model_parallel_size: 1
+  context_parallel_size: 4     # long-context: split the 128K sequence across 4 ranks
+  expert_model_parallel_size: 1
+
+precision:
+  mode: fp8                    # H100 path; nvfp4 on Blackwell
+
+training:
+  train_iters: 100000
+  micro_batch_size: 1
+  global_batch_size: 64
+
+data:
+  data_path: data/megatron/sanctsound_humpback_dac_9cb
+
+output:
+  dir: runs/megatron_nemotron_dense_large

@@ -1,0 +1,35 @@
+# Megatron/Nemotron track — Nemotron-H Nano (hybrid Mamba+attn+MoE), SMALL
+#
+# Opt-in track; see docs/rfcs/megatron-nemotron-track-rfc.md.
+# Uses the Megatron-Bridge Nemotron-H recipe as the base; we override only what
+# the recipe can't know: our 9219-token vocab, context length, parallelism, and
+# precision. Mamba's linear scaling is the best structural match for the 128K
+# long-context goal. Model width/depth come from the recipe's Nano defaults.
+
+backbone: nemotron_h_nano
+scale: small
+
+model:
+  recipe: nemotron_3_nano_pretrain_config   # megatron.bridge.recipes.nemotronh preset
+  vocab_size: 9219
+  seq_length: 8192          # recipe defaults supply layers/width/MoE config
+
+parallelism:
+  tensor_model_parallel_size: 1
+  pipeline_model_parallel_size: 1
+  context_parallel_size: 1
+  expert_model_parallel_size: 1
+
+precision:
+  mode: bf16
+
+training:
+  train_iters: 20000
+  micro_batch_size: 1
+  global_batch_size: 32
+
+data:
+  data_path: data/megatron/sanctsound_humpback_dac_9cb
+
+output:
+  dir: runs/megatron_nemotron_h_nano_small
