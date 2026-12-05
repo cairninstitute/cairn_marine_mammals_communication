@@ -469,6 +469,33 @@ on SM12x). Any `model.*` key in a config is now applied to the provider, so the
 cluster-scale Nano preset can be shrunk (narrow `hidden_size`, fewer
 `num_moe_experts`) to fit a single GPU for testing.
 
+### Long context (32K) on 16 GB
+
+Smoke runs at seq 32768 (real humpback data, full activation recompute, single
+RTX 5070 Ti):
+
+| architecture | fits 32K on 16 GB? | notes |
+| :--- | :--- | :--- |
+| dense | ✅ | 345M bf16 @ ~19.5 s/iter; size-matched 16L: nvfp4 1.13× bf16, loss 8.66 |
+| gpt_moe | ✅ | 12L/768 8-expert: bf16 7.2 s/iter, nvfp4 7.0 s (1.03×), loss 8.66 |
+| nemotron_h (hybrid) | ❌ | activation/capture-bound — see below |
+
+Long context needs activation recompute. For dense/MoE, set in the config `model:`
+block: `recompute_granularity: full`, `recompute_method: uniform`,
+`recompute_num_layers: 1`. Also set `training.use_distributed_optimizer: false` on
+a single GPU (no benefit, and its reduce-scatter buffers waste memory), and export
+`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`.
+
+**Nemotron-H at 32K does not fit a 16 GB card.** `full` recompute on the hybrid
+requires `cuda_graph_impl: full_iteration` (setting it also auto-disables NaN-in-loss
+checking and needs `cuda_graph_modules: []`), but that captures the whole fwd+bwd
+iteration into one graph and OOMs *at capture* — it's a throughput feature, not a
+memory one. `selective` recompute only covers attention (useless for a Mamba-heavy
+stack). So neither no-recompute (OOM) nor full-recompute (CUDA-graph capture OOM)
+fits, even at ~108M params. Run the hybrid at long context on the multi-GPU cluster
+(more VRAM), where Mamba's linear scaling pays off; on 16 GB it runs only at short
+context (validated at seq 2048, bf16/fp8).
+
 ### Getting TE ≥ 2.22 (for RHT-enabled NVFP4 on SM12x)
 
 No released NGC container ships it yet. Options: pull the rolling `nvcr.io/nvidia/nemo:dev`

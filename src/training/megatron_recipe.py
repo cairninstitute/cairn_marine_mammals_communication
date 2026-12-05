@@ -230,7 +230,7 @@ def build_config(cfg: dict):
         return OptimizerConfig(
             optimizer="adam", lr=lr, min_lr=min_lr, weight_decay=wd,
             adam_beta1=0.9, adam_beta2=0.95, bf16=True,
-            use_distributed_optimizer=True,
+            use_distributed_optimizer=t.get("use_distributed_optimizer", True),
         )
 
     def _scheduler():
@@ -249,12 +249,13 @@ def build_config(cfg: dict):
         container.train = train_cfg
         container.checkpoint = CheckpointConfig(save=output_dir)
         container.mixed_precision = _resolve_precision(cfg.get("precision"))
+        _apply_cuda_graph_requirements(container)
         return container
 
     moe = backbone == "gpt_moe"
     model_provider = _gpt_model_provider(cfg, moe=moe)
 
-    return ConfigContainer(
+    container = ConfigContainer(
         model=model_provider,
         train=train_cfg,
         dataset=_dataset(),
@@ -266,3 +267,19 @@ def build_config(cfg: dict):
         dist=DistributedInitConfig(),
         mixed_precision=_resolve_precision(cfg.get("precision")),
     )
+    _apply_cuda_graph_requirements(container)
+    return container
+
+
+def _apply_cuda_graph_requirements(container) -> None:
+    """Satisfy full-iteration CUDA-graph prerequisites that live outside model config.
+
+    ``cuda_graph_impl='full_iteration'`` (needed to use full activation recompute on
+    the hybrid for long context) requires NaN-in-loss checking to be off. Set it so
+    the single ``model.cuda_graph_impl`` knob is sufficient from a config.
+    """
+    if getattr(container.model, "cuda_graph_impl", "none") != "full_iteration":
+        return
+    rerun = getattr(container, "rerun_state_machine", None)
+    if rerun is not None and hasattr(rerun, "check_for_nan_in_loss"):
+        rerun.check_for_nan_in_loss = False
