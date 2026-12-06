@@ -313,6 +313,15 @@ Hopper → use **bf16 or fp8** (NVFP4 is Blackwell-only). First export the data 
 
 (`sbatch --nodes=1 --gres=gpu:8` prefix on all; `GPUS_PER_NODE` defaults to 8.)
 
+**Max-size single-node variants** (one per architecture, 32K, fp8, sized to use the
+full 8×80 GB node): `nemotron_dense_H100_1node_max` (~6.5 B, TP8), `gpt_moe_H100_1node_max`
+(64 experts, EP8/DP8, ~13 B total), `nemotron_h_nano_H100_1node_max` (full Nano preset,
+TP2/EP4, + full-iteration CUDA graph). These push model size as far as the node allows
+and use full activation recompute. **Their exact fit is estimated, not validated** — if a
+run OOMs, reduce `num_layers`/`hidden_size`/`num_moe_experts` or increase sharding
+(TP/EP/PP). Submit like the others:
+`sbatch --nodes=1 --gres=gpu:8 scripts/launch_slurm.sh configs/megatron/<name>.yaml`.
+
 **Not single-node:** the shipped `gpt_moe_large` (EP8 → needs **64 GPUs** / 8 nodes)
 and `nemotron_h_nano_large` (EP8 → **32 GPUs** / 4 nodes) are cluster-scale targets.
 For one 8×H100 node use the `*_h100x8` variants above; for multi-node, submit the
