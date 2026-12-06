@@ -295,6 +295,33 @@ GPUS_PER_NODE=4 sbatch --nodes=1 --gres=gpu:4 scripts/launch_slurm.sh <config>
 NEMO_IMAGE=/shared/images/nemo_26.10.sqsh sbatch --nodes=2 --gres=gpu:8 scripts/launch_slurm.sh <config>
 ```
 
+### Single 8×H100 (80 GB) node — run every architecture
+
+Hopper → use **bf16 or fp8** (NVFP4 is Blackwell-only). First export the data once
+(inside the container), then submit any of these on one 8-GPU node. Each config's
+`parallelism` already satisfies `world_size = 8 = TP×PP×CP×DP` with `EP | DP`:
+
+| Config | Parallelism (TP/PP/CP/EP → DP) | Precision | sbatch |
+| :--- | :--- | :--- | :--- |
+| `nemotron_dense_small` | 1/1/1/1 → DP8 | bf16 | `sbatch --nodes=1 --gres=gpu:8 scripts/launch_slurm.sh configs/megatron/nemotron_dense_small.yaml` |
+| `gpt_moe_small` | 1/1/1/1 → DP8 | bf16 | `… configs/megatron/gpt_moe_small.yaml` |
+| `nemotron_h_nano_small` | 1/1/1/1 → DP8 | bf16 | `… configs/megatron/nemotron_h_nano_small.yaml` |
+| `nemotron_dense_large` | 2/1/4/1 → DP1 | fp8 | `… configs/megatron/nemotron_dense_large.yaml` |
+| `gpt_moe_h100x8` | 2/1/2/2 → DP2 | fp8 | `… configs/megatron/gpt_moe_h100x8.yaml` |
+| `nemotron_h_nano_h100x8` | 2/1/2/2 → DP2 | fp8 | `… configs/megatron/nemotron_h_nano_h100x8.yaml` |
+
+(`sbatch --nodes=1 --gres=gpu:8` prefix on all; `GPUS_PER_NODE` defaults to 8.)
+
+**Not single-node:** the shipped `gpt_moe_large` (EP8 → needs **64 GPUs** / 8 nodes)
+and `nemotron_h_nano_large` (EP8 → **32 GPUs** / 4 nodes) are cluster-scale targets.
+For one 8×H100 node use the `*_h100x8` variants above; for multi-node, submit the
+`*_large` configs with matching `--nodes`.
+
+> **Unvalidated:** these multi-GPU/SLURM paths are correct-by-construction (the
+> parallelism math fits 8 GPUs) but have only been run single-GPU here — the first
+> 8×H100 submit is the real test. Start with `nemotron_dense_small` (DP-only,
+> lowest risk) to shake out the pyxis+container+data path before the TP/CP/EP ones.
+
 ### Running on SLURM without pyxis
 
 `launch_slurm.sh` uses pyxis (`--container-image`/`--container-mounts`), standard
