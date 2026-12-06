@@ -145,27 +145,28 @@ multi-GPU).
 # single GPU, inside the container (torchrun even for 1 proc — pretrain() needs torch.distributed)
 torchrun --nproc_per_node=1 scripts/train_megatron.py configs/megatron/nemotron_dense_small.yaml
 
-# one node, 8 GPUs, inside the container
-torchrun --nproc_per_node=8 scripts/train_megatron.py configs/megatron/gpt_moe_large.yaml
+# one 8-GPU node, inside the container (use an 8-GPU-fit config — see the 8×H100 table)
+torchrun --nproc_per_node=8 scripts/train_megatron.py configs/megatron/gpt_moe_h100x8.yaml
 
-# multi-node via SLURM — launcher starts the NeMo container for you (no interactive shell)
-sbatch --nodes=2 --gres=gpu:8 scripts/launch_slurm.sh configs/megatron/gpt_moe_large.yaml
+# multi-node via SLURM — launcher starts the NeMo container for you (no interactive shell).
+# gpt_moe_large is EP8 → needs 64 GPUs (8 nodes); match --nodes to the config.
+sbatch --nodes=8 --gres=gpu:8 scripts/launch_slurm.sh configs/megatron/gpt_moe_large.yaml
 ```
 
 ## Available configurations
 
 Six configs ship in `configs/megatron/` (3 backbones × 2 scales). All use
 `vocab_size: 9219` (the flattened DAC stream). `small` = single-GPU-friendly,
-BF16; `large` = cluster-scale, 128K context, FP8.
+BF16; `large` = cluster-scale, 32K context, FP8.
 
 | Config | Layers × hidden (heads, ffn) | Seq len | MoE | Parallelism TP/PP/CP/EP (min GPUs) | Precision | ~Params | Tested |
 | :--- | :--- | ---: | :--- | :--- | :--- | ---: | :--- |
 | `nemotron_dense_small` | 12 × 768 (12, 3072) | 8192 | — | 1/1/1/1 (1) | bf16 | 98M* | ✅ full pretrain |
-| `nemotron_dense_large` | 24 × 2048 (16, 8192) | 131072 | — | 2/1/4/1 (8) | fp8 | ~1.2B | ❌ |
+| `nemotron_dense_large` | 24 × 2048 (16, 8192) | 32768 | — | 2/1/4/1 (8) | fp8 | ~1.2B | ❌ |
 | `gpt_moe_small` | 12 × 768 (12, 3072) | 8192 | 8 experts, top-2 | 1/1/1/1 (1) | bf16 | 155M* | ✅ full pretrain |
-| `gpt_moe_large` | 24 × 2048 (16, 8192) | 131072 | 16 experts, top-2 | 2/1/4/8 (≥64) | fp8 | several B | ❌ |
+| `gpt_moe_large` | 24 × 2048 (16, 8192) | 32768 | 16 experts, top-2 | 2/1/4/8 (≥64) | fp8 | several B | ❌ |
 | `nemotron_h_nano_small` | Nano recipe (Mamba+attn+MoE); 52 × 2688, 128 exp | 8192 | recipe | 1/1/1/1 (1) | bf16 | >10B | ⚠ builds; run on cluster |
-| `nemotron_h_nano_large` | Nano recipe | 131072 | recipe | 2/1/2/8 (≥16) | fp8 | >10B | ⚠ builds; run on cluster |
+| `nemotron_h_nano_large` | Nano recipe | 32768 | recipe | 2/1/2/8 (≥16) | fp8 | >10B | ⚠ builds; run on cluster |
 
 \* measured; `large` figures are estimates. For `nemotron_h_nano`, depth/width come
 from the Megatron-Bridge Nano recipe (52 layers, 128 experts — a cluster-scale
@@ -372,7 +373,7 @@ Confirmed on real Blackwell hardware via Route A (container, TE 2.7.0 prebuilt):
   768-dim, seq 8192), single-GPU, full `pretrain()`, RC=0, checkpoint saved:
   `nemotron_dense_small` (98.4M params) and `gpt_moe_small` (155.2M params,
   8 experts, EP=1). `nemotron_h_nano` and the `large` configs (multi-GPU,
-  128K-context) remain unrun here.
+  32K-context) remain unrun here.
 
 Reproduction gotchas found in this container (NGC 25.09; newer containers may
 need fewer):

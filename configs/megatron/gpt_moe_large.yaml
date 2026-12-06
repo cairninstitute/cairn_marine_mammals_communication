@@ -1,7 +1,7 @@
 # Megatron/Nemotron track — GPT-MoE, LARGE (expert + context parallel)
 #
 # Opt-in track; see docs/rfcs/megatron-nemotron-track-rfc.md.
-# 16 experts with expert parallelism across 8 ranks, 128K context via context
+# 16 experts with expert parallelism across 8 ranks, 32K context via context
 # parallelism. FP8 on Hopper; nvfp4 on Blackwell.
 
 backbone: gpt_moe
@@ -9,7 +9,7 @@ scale: large
 
 model:
   vocab_size: 9219
-  seq_length: 131072
+  seq_length: 32768
   num_layers: 24
   hidden_size: 2048
   num_attention_heads: 16
