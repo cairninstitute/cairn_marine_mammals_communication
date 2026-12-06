@@ -61,24 +61,25 @@ def build_dataset_from_config(cfg: dict) -> AudioTokenDataset:
     )
 
 
-def iter_documents(ds: AudioTokenDataset):
-    """Yield one full token stream (np.ndarray) per document.
-
-    A document is a concat-group in concat mode (a source prefix's chunks joined
-    by SEP / gap tokens) or a single file otherwise. This is the full stream, not
-    a sliding window.
-    """
-    if ds.concat and ds.sep_token is not None:
-        for gi, group in enumerate(ds._groups):
-            yield ds._load_concat_window(gi, 0, group.total_length)
-    else:
-        for fi in range(len(ds._file_list)):
-            _, n_tokens = ds._file_list[fi]
-            yield ds._load_simple_window(fi, 0, n_tokens)
+def _group_file_pieces(ds: AudioTokenDataset, group):
+    """Yield per-file 1D token arrays for a concat group, SEP prepended between
+    files. Streams one file at a time — never materializes the whole group (a
+    group can be an entire station = 100K+ files = billions of tokens)."""
+    for fi, (path, _flen) in enumerate(group.file_entries):
+        arr = ds._extract_1d(np.load(path))
+        if fi > 0:
+            sep = group.sep_tokens[fi - 1] if group.sep_tokens else ds.sep_token
+            arr = np.concatenate([np.array([sep], dtype=arr.dtype), arr])
+        yield arr
 
 
 def export(ds: AudioTokenDataset, output_prefix: str, vocab_size: int) -> dict:
-    """Write <output_prefix>.bin/.idx. Returns summary stats."""
+    """Write <output_prefix>.bin/.idx. Returns summary stats.
+
+    Memory-bounded: in concat mode a group becomes one Megatron document built
+    from many per-file add_item() calls (bounded to one file in RAM), rather than
+    concatenating the whole group — essential for station-sized groups.
+    """
     # Imported lazily so this module stays importable/testable without
     # megatron-core installed (the rest of the track has heavy deps).
     import torch
@@ -95,21 +96,44 @@ def export(ds: AudioTokenDataset, output_prefix: str, vocab_size: int) -> dict:
     n_docs = 0
     n_tokens = 0
     max_token = -1
-    for doc in iter_documents(ds):
-        if doc.size == 0:
-            continue
-        # Bounds check: everything must fit the chosen index dtype and the vocab.
-        doc_max = int(doc.max())
-        if doc_max >= vocab_size:
+
+    def _add(arr):
+        nonlocal n_tokens, max_token
+        if arr.size == 0:
+            return
+        dmax = int(arr.max())
+        if dmax >= vocab_size:
             raise ValueError(
-                f"token {doc_max} >= vocab_size {vocab_size}; check interleave/offset config"
+                f"token {dmax} >= vocab_size {vocab_size}; check interleave/offset config"
             )
-        max_token = max(max_token, doc_max)
-        tensor = torch.from_numpy(np.ascontiguousarray(doc, dtype=np.int64))
-        builder.add_item(tensor)
-        builder.end_document()
-        n_docs += 1
-        n_tokens += int(doc.size)
+        max_token = max(max_token, dmax)
+        builder.add_item(torch.from_numpy(np.ascontiguousarray(arr, dtype=np.int64)))
+        n_tokens += int(arr.size)
+
+    if ds.concat and ds.sep_token is not None:
+        total_groups = len(ds._groups)
+        files_done = 0
+        for gi, group in enumerate(ds._groups):
+            wrote = False
+            for arr in _group_file_pieces(ds, group):
+                _add(arr)
+                wrote = wrote or arr.size > 0
+                files_done += 1
+                if files_done % 20000 == 0:
+                    print(f"  {files_done} files | group {gi + 1}/{total_groups} | "
+                          f"{n_docs} docs, {n_tokens:,} tokens", flush=True)
+            if wrote:
+                builder.end_document()
+                n_docs += 1
+    else:
+        n_files = len(ds._file_list)
+        for fi in range(n_files):
+            _, n = ds._file_list[fi]
+            _add(ds._load_simple_window(fi, 0, n))
+            builder.end_document()
+            n_docs += 1
+            if (fi + 1) % 20000 == 0:
+                print(f"  file {fi + 1}/{n_files} | {n_tokens:,} tokens", flush=True)
 
     builder.finalize(idx_path)
     return {

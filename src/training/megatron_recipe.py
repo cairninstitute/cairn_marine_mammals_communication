@@ -219,7 +219,12 @@ def build_config(cfg: dict):
         train_iters=t.get("train_iters", 10000),
         micro_batch_size=t.get("micro_batch_size", 1),
         global_batch_size=t.get("global_batch_size", 32),
+        eval_interval=t.get("eval_interval", 2000),
     )
+
+    def _checkpoint():
+        # Periodic dist-checkpoints so long runs are resumable.
+        return CheckpointConfig(save=output_dir, save_interval=t.get("save_interval", 1000))
 
     lr = float(t.get("lr", 3e-4))
     min_lr = float(t.get("min_lr", lr * 0.1))
@@ -247,7 +252,7 @@ def build_config(cfg: dict):
         container.dataset = _dataset()
         container.tokenizer = _tokenizer()
         container.train = train_cfg
-        container.checkpoint = CheckpointConfig(save=output_dir)
+        container.checkpoint = _checkpoint()
         container.mixed_precision = _resolve_precision(cfg.get("precision"))
         _apply_cuda_graph_requirements(container)
         return container
@@ -263,7 +268,7 @@ def build_config(cfg: dict):
         scheduler=_scheduler(),
         logger=LoggerConfig(log_interval=t.get("log_interval", 10)),
         tokenizer=_tokenizer(),
-        checkpoint=CheckpointConfig(save=output_dir),
+        checkpoint=_checkpoint(),
         dist=DistributedInitConfig(),
         mixed_precision=_resolve_precision(cfg.get("precision")),
     )
