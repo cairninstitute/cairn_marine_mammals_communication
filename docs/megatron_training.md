@@ -36,6 +36,47 @@ low-bit path there is **FP8**. The `nvfp4` configs are included and ready, but
 **cannot be validated on H100** — they become usable the day Blackwell hardware
 is available, with no code change.
 
+## Student quickstart — what to run on an 8×H100 (80 GB) node
+
+Prereq (once, inside the container): export the data —
+`python scripts/export_megatron_dataset.py <an audio config> --output-prefix data/megatron/<name>`,
+then point each config's `data.data_path` at that prefix. Every run below is:
+`sbatch --nodes=1 --gres=gpu:8 scripts/launch_slurm.sh configs/megatron/<config>.yaml`.
+
+**Try in this order:**
+
+*① Smoke-test the pipeline first (tiny, minutes):*
+
+| Config | Arch | ~Size | Seq | Prec | Parallelism |
+| :--- | :--- | ---: | ---: | :--- | :--- |
+| `nemotron_dense_small` | dense | 98 M | 8K | bf16 | DP8 ← **start here** |
+| `gpt_moe_small` | MoE | 155 M | 8K | bf16 | DP8 |
+| `nemotron_h_nano_small` | hybrid | ~250 M | 8K | bf16 | DP8 |
+
+*② Real models @ 32K, fp8:*
+
+| Config | Arch | ~Size | Parallelism (world=8) |
+| :--- | :--- | ---: | :--- |
+| `nemotron_dense_large` | dense | 1.2 B | TP2/CP4 |
+| `gpt_moe_h100x8` | MoE | ~3.6 B (16 exp) | TP2/CP2/EP2 |
+| `nemotron_h_nano_h100x8` | hybrid | Nano preset (sharded) | TP2/CP2/EP2 |
+
+*③ Max size for one node @ 32K, fp8 (fit is estimated — reduce size / raise sharding if OOM):*
+
+| Config | Arch | ~Size | Parallelism |
+| :--- | :--- | ---: | :--- |
+| `nemotron_dense_H100_1node_max` | dense | ~6.5 B | TP8 |
+| `gpt_moe_H100_1node_max` | MoE | ~13 B total | EP8/DP8 |
+| `nemotron_h_nano_H100_1node_max` | hybrid | full Nano preset | TP2/EP4 |
+
+**Multi-node only** (EP8 exceeds one node): `gpt_moe_large` → `--nodes=8`;
+`nemotron_h_nano_large` → `--nodes=4`.
+
+Start with `nemotron_dense_small` (DP-only, lowest risk) to shake out the
+pyxis + container + data path, then work down the tiers. Sizes for the non-`small`
+configs are estimates; the multi-GPU/SLURM paths are correct-by-construction but
+have only been validated single-GPU. Hopper → bf16/fp8 (NVFP4 is Blackwell-only).
+
 ## Setup (full stack)
 
 ### Route A — NeMo container (recommended; everything prebuilt, zero dependency work)
