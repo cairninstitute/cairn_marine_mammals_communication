@@ -11,7 +11,6 @@ import os
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from google.cloud import storage
 from tqdm import tqdm
 
 
@@ -30,6 +29,8 @@ def parse_flac_timestamp(filename):
 def download_deployment(station, deployment_num, output_dir, max_files=None,
                         skip_existing=True):
     """Download FLAC files from a SanctSound deployment."""
+    from google.cloud import storage  # optional "dataset" extra; imported lazily so --help works without it
+
     client = storage.Client.create_anonymous_client()
     bucket = client.bucket("noaa-passive-bioacoustic")
 

@@ -42,7 +42,6 @@ from pathlib import Path
 
 import librosa
 import numpy as np
-import pyloudnorm as pyln
 import soundfile as sf
 from scipy.signal import butter, sosfilt
 from tqdm import tqdm
@@ -63,6 +62,8 @@ def bandpass_audio(audio, sr, low_hz=80, high_hz=20000):
 
 def loudness_normalize(audio, sr, target_lufs=-20.0):
     """Loudness normalization (ITU-R BS.1770)."""
+    import pyloudnorm as pyln  # optional "dataset" extra; imported lazily so --help works without it
+
     meter = pyln.Meter(sr)
     current_loudness = meter.integrated_loudness(audio)
     if np.isfinite(current_loudness):
