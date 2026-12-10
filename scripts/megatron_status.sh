@@ -8,12 +8,14 @@ LOG="$RUN/train.log"
 
 alive=$(docker exec "$C" bash -lc 'pgrep -f train_megatron >/dev/null && echo ALIVE || echo STOPPED' 2>/dev/null | tail -1)
 
-# last training iteration line + last validation line (tail, never reads whole file)
+# last training iteration line + last validation line (tail, never reads whole
+# file). Tolerate the warmup window before the first iteration / first eval is
+# logged: grep finding nothing must not abort the script under set -e/pipefail.
 read -r it tot loss < <(grep -E 'iteration +[0-9]+/' "$LOG" 2>/dev/null | tail -1 \
-  | sed -E 's#.*iteration +([0-9]+)/ *([0-9]+).*lm loss: *([0-9.Ee+]+).*#\1 \2 \3#')
+  | sed -E 's#.*iteration +([0-9]+)/ *([0-9]+).*lm loss: *([0-9.Ee+]+).*#\1 \2 \3#') || true
 val=$(grep -E 'validation loss at iteration' "$LOG" 2>/dev/null | tail -1 \
-  | sed -E 's#.*iteration ([0-9]+) \| lm loss value: ([0-9.Ee+]+).*#\1=\2#')
-it="${it:-0}"; tot="${tot:-78127}"; loss="${loss:-?}"; val="${val:-none}"
+  | sed -E 's#.*iteration ([0-9]+) \| lm loss value: ([0-9.Ee+]+).*#\1=\2#' || true)
+it="${it:-0}"; tot="${tot:-78127}"; loss="${loss:-?}"; val="${val:-pending}"
 
 pct=$(awk "BEGIN{printf \"%.1f\", $it/$tot*100}")
 # ETA from the per-iter elapsed-time the log reports (default 7.3s if unseen)
