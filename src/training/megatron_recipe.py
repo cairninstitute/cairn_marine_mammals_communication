@@ -99,6 +99,11 @@ def _gpt_model_provider(cfg: dict, moe: bool):
         kwargs.update(
             num_moe_experts=m["num_moe_experts"],
             moe_router_topk=m.get("moe_router_topk", 2),
+            # Load-balancing aux loss. Megatron-Core defaults this to 0.0, which
+            # leaves the router unregularized and lets expert routing drift /
+            # collapse over a long run (seen as a slow train-loss rise with no
+            # instability signature). A small coeff keeps experts balanced.
+            moe_aux_loss_coeff=m.get("moe_aux_loss_coeff", 1e-2),
         )
         if "moe_ffn_hidden_size" in m:
             kwargs["moe_ffn_hidden_size"] = m["moe_ffn_hidden_size"]
