@@ -228,8 +228,15 @@ def build_config(cfg: dict):
     )
 
     def _checkpoint():
-        # Periodic dist-checkpoints so long runs are resumable.
-        return CheckpointConfig(save=output_dir, save_interval=t.get("save_interval", 1000))
+        # Periodic dist-checkpoints so long runs are resumable. most_recent_k
+        # bounds how many iter_* dirs are kept (-1 = keep all). The best-by-val
+        # checkpoint is preserved separately by scripts/megatron_keep_best.py,
+        # so a small most_recent_k here is safe.
+        return CheckpointConfig(
+            save=output_dir,
+            save_interval=t.get("save_interval", 1000),
+            most_recent_k=t.get("most_recent_k", -1),
+        )
 
     lr = float(t.get("lr", 3e-4))
     min_lr = float(t.get("min_lr", lr * 0.1))
