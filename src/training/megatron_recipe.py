@@ -232,11 +232,28 @@ def build_config(cfg: dict):
         # bounds how many iter_* dirs are kept (-1 = keep all). The best-by-val
         # checkpoint is preserved separately by scripts/megatron_keep_best.py,
         # so a small most_recent_k here is safe.
-        return CheckpointConfig(
+        #
+        # Optional resume/warmstart via a `resume:` config section:
+        #   resume.finetune: true + resume.pretrained_checkpoint: <dir> loads
+        #   model weights only (fresh optimizer, scheduler and iteration=0) so a
+        #   changed lr/gbs regime actually takes effect and the old optimizer
+        #   momentum is not inherited. resume.load (+ load_optim) is a plain
+        #   resume that restores optimizer/schedule/iteration instead.
+        r = cfg.get("resume") or {}
+        kwargs = dict(
             save=output_dir,
             save_interval=t.get("save_interval", 1000),
             most_recent_k=t.get("most_recent_k", -1),
         )
+        if r.get("finetune"):
+            kwargs["finetune"] = True
+        if r.get("pretrained_checkpoint"):
+            kwargs["pretrained_checkpoint"] = r["pretrained_checkpoint"]
+        if r.get("load"):
+            kwargs["load"] = r["load"]
+        if "load_optim" in r:
+            kwargs["load_optim"] = bool(r["load_optim"])
+        return CheckpointConfig(**kwargs)
 
     lr = float(t.get("lr", 3e-4))
     min_lr = float(t.get("min_lr", lr * 0.1))
