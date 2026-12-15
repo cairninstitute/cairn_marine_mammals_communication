@@ -261,11 +261,15 @@ def build_config(cfg: dict):
     warmup = int(t.get("warmup_iters", max(1, t.get("train_iters", 10000) // 100)))
 
     def _optimizer():
-        return OptimizerConfig(
-            optimizer="adam", lr=lr, min_lr=min_lr, weight_decay=wd,
+        opt = str(t.get("optimizer", "adam")).lower()
+        kw = dict(
+            optimizer=opt, lr=lr, min_lr=min_lr, weight_decay=wd,
             adam_beta1=0.9, adam_beta2=0.95, bf16=True,
             use_distributed_optimizer=t.get("use_distributed_optimizer", True),
         )
+        if opt == "muon" and "muon_momentum" in t:
+            kw["muon_momentum"] = float(t["muon_momentum"])
+        return OptimizerConfig(**kw)
 
     def _scheduler():
         return SchedulerConfig(
