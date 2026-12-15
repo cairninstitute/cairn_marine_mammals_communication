@@ -287,6 +287,14 @@ def build_config(cfg: dict):
         container.train = train_cfg
         container.checkpoint = _checkpoint()
         container.mixed_precision = _resolve_precision(cfg.get("precision"))
+        # The recipe preset ships its own optimizer+scheduler (incl. its own LR).
+        # Honor training.optimizer by swapping ONLY the algorithm in place, leaving
+        # the recipe's LR/scheduler intact — so e.g. an adam-vs-muon comparison on
+        # the hybrid holds LR fixed and varies only the optimizer.
+        if t.get("optimizer"):
+            container.optimizer.optimizer = str(t["optimizer"]).lower()
+            if container.optimizer.optimizer == "muon" and "muon_momentum" in t:
+                container.optimizer.muon_momentum = float(t["muon_momentum"])
         _apply_cuda_graph_requirements(container)
         return container
 
