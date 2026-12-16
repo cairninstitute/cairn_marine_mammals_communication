@@ -288,13 +288,27 @@ def build_config(cfg: dict):
         container.checkpoint = _checkpoint()
         container.mixed_precision = _resolve_precision(cfg.get("precision"))
         # The recipe preset ships its own optimizer+scheduler (incl. its own LR).
-        # Honor training.optimizer by swapping ONLY the algorithm in place, leaving
-        # the recipe's LR/scheduler intact — so e.g. an adam-vs-muon comparison on
-        # the hybrid holds LR fixed and varies only the optimizer.
+        # Make the YAML authoritative over optimizer AND LR/schedule, overriding the
+        # preset's values IN PLACE (keeping its other tuned optimizer fields). Each
+        # knob is applied only when explicitly set in the config, so a YAML that omits
+        # it keeps the recipe default. Without this, training.lr was silently ignored
+        # on the hybrid path and runs used the preset LR (~1.6e-3, not the configured
+        # value) — the same mechanism that would swallow optimizer: muon.
         if t.get("optimizer"):
             container.optimizer.optimizer = str(t["optimizer"]).lower()
             if container.optimizer.optimizer == "muon" and "muon_momentum" in t:
                 container.optimizer.muon_momentum = float(t["muon_momentum"])
+        if "lr" in t:
+            container.optimizer.lr = lr
+        if "min_lr" in t:
+            container.optimizer.min_lr = min_lr
+        if "weight_decay" in t:
+            container.optimizer.weight_decay = wd
+        # Schedule shape: apply when the config expresses intent to control it.
+        if any(k in t for k in ("lr", "warmup_iters", "train_iters", "lr_decay_style")):
+            container.scheduler.lr_decay_style = t.get("lr_decay_style", "cosine")
+            container.scheduler.lr_decay_iters = int(t.get("train_iters", container.scheduler.lr_decay_iters))
+            container.scheduler.lr_warmup_iters = warmup
         _apply_cuda_graph_requirements(container)
         return container
 
