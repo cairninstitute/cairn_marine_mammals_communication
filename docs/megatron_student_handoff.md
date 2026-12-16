@@ -181,19 +181,25 @@ the H100s (§7).
 
 ## 7. Recommended run order on 8×H100 (80 GB)
 
-Because the H100 configs are correct-by-construction but **unvalidated**, start by
-proving the pipeline, then scale. Suggested order:
+The sequence below is **engineering-ordered** (prove the pipeline on the simplest
+model first), but the **highest-value target is the full-size hybrid-muon** (step 3):
+the shrunk 8K hybrid-muon already *crossed our all-time best* (ppl 203 vs 204), and
+the full-size hybrid **only fits on 8×H100** — we cannot run it on the 16 GB card.
+gpt_moe-muon (step 2) is our single-GPU deliverable, so on H100 it's mainly the
+high-confidence baseline to corroborate while you validate the pipeline.
 
 1. **Smoke test (pipeline validation).** Run `gpt_moe_h100x8_muon` for a few
    hundred iters (Ctrl-C / small `train_iters`) to confirm: launches on 8 GPUs,
    data loads, fp8 runs, grad norm sane, a checkpoint saves and resumes, logged LR
    matches the config. Fix any parallelism/fp8 issue here before long runs.
-2. **gpt_moe + muon, full epoch** (`gpt_moe_h100x8_muon`) — the highest-confidence
-   model (proven optimizer winner, fits comfortably). This is the primary 32K
-   deliverable candidate.
-3. **nemotron_h + muon, full epoch** (`nemotron_h_nano_h100x8_muon`) — the hybrid
-   at 32K (its long-context payoff, which the 8K probes can't show). If it OOMs,
-   add the recompute + `full_iteration` CUDA-graph lines noted in the config header.
+2. **gpt_moe + muon, full epoch** (`gpt_moe_h100x8_muon`) — highest-confidence
+   model (proven optimizer winner, fits comfortably); our single-GPU 32K deliverable
+   and your baseline to corroborate.
+3. **nemotron_h + muon, full epoch** (`nemotron_h_nano_h100x8_muon`) — **the priority
+   deliverable for your hardware.** The full-size hybrid at 32K: most promising model
+   we've seen (8K hybrid-muon beat the old best), and the one the single-GPU system
+   can't run. If it OOMs, add the recompute + `full_iteration` CUDA-graph lines noted
+   in the config header.
 4. **Max-size variants** (`*_H100_1node_max_muon`) once the base runs are stable —
    64-expert gpt_moe and full-size hybrid. The `nemotron_h` 1node_max muon variant
    (muon + hybrid + full-iteration CUDA graph + EP4) is the **least-tested
