@@ -94,15 +94,20 @@ H100 throughput will differ (fp8, parallelism); treat these as relative only.
 | gpt_moe | adam | 3e-4 | 6.540 | 6.426 | 6.210 | **5.870** (ppl 354) | complete |
 | gpt_moe | **muon** | 3e-4 | 6.341 | 5.820 | 5.617 | **5.461** (ppl 235) | complete — **optimizer winner** |
 | nemotron_h* | adam | 1.6e-3† | 6.161 | 5.640 | — | — | stopped ~iter 1300 |
-| nemotron_h* | **muon** | 1.6e-3† | 5.836 | _(in progress)_ | — | — | running |
+| nemotron_h* | **muon** | 1.6e-3† | 5.836 | 5.550 (ppl 257) | — | — | running |
 
 \* shrunk hybrid (experts 4 / mamba heads 8) to fit 16 GB — **not** the full nano-H.
 † hybrid probes ran at the recipe's 1.6e-3 (the gotcha above); a lower-LR (3e-4)
 re-run for apples-to-apples vs gpt_moe is a pending follow-up.
 
 Reads: muon beats adam **within each architecture at matched LR** — gpt_moe (ppl
-235 vs 354) and hybrid (val@500 5.836 vs 6.161). Cross-architecture numbers are
-**not** comparable (different model sizes + the hybrid's 5× LR + the shrink).
+235 vs 354) and hybrid (val@500 5.836 vs 6.161; @1000 5.550 vs 5.640). But the
+hybrid pattern differs from gpt_moe: muon takes a big *early* lead then adam's
+steeper mid-slope narrows it (gap 0.325 @500 → 0.090 @1000), whereas on gpt_moe
+muon *widened* its lead. Muon is still ahead at both paired hybrid points and much
+more stable (grad norm ~0.15 vs adam's ~0.2–0.3), but the hybrid margin is modest,
+not decisive. Cross-architecture numbers are **not** comparable (different model
+sizes + the hybrid's 5× LR + the shrink).
 
 **32K (deliverable track, single card):** gpt_moe adam @ 3e-4 (v3) — val 6.539 →
 6.406 → 6.125 (ppl 457) at iter 1500; **paused** mid-descent (accelerating, slope
@@ -159,6 +164,10 @@ For each: muon is the default; if a muon multi-GPU path errors, switch
 - Resume the paused gpt_moe 32K v3 (adam) or restart 32K with muon — TBD.
 
 ## Changelog
+- **2026-12-15 (eval 2):** hybrid-muon val@1000 = 5.550 (ppl 257) vs hybrid-adam
+  5.640 (ppl 281) — muon still ahead but gap narrowing (0.325→0.090); muon much
+  more stable (grad norm ~0.15). Hybrid muon advantage is modest vs gpt_moe's
+  decisive one.
 - **2026-12-15:** Created. 8K gpt_moe adam/muon complete (muon wins, ppl 235 vs
   354); hybrid adam stopped ~1300, hybrid muon running (muon ahead at 500: 5.836 vs
   6.161). Fixed nemotron_h LR/optimizer plumbing (e2a0cac). Added muon variants of
