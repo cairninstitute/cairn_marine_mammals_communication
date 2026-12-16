@@ -211,9 +211,13 @@ For each: muon is the default; if a muon multi-GPU path errors, switch
 
 ## 8. Open follow-ups
 
+- **QUEUED (after the week-long 32K run):** finish the shrunk hybrid-muon 8K to one
+  epoch via `nemotron_h_small_muon_oneepoch8k.yaml` — a warmstart from iter_3000
+  (val 5.315/ppl 203) at the **1.6e-3** regime that produced that result, ~36,444
+  iters ≈ 4.9 days. Launch command + rationale in the config header. Blocked only by
+  single-GPU contention with the 32K deliverable.
 - Lower-LR (3e-4) re-run of the hybrid probes for apples-to-apples vs gpt_moe
   (plumbing now supports it).
-- Possibly train a muon 8K model to completion before a fresh 32K-muon run.
 - Resume the paused gpt_moe 32K v3 (adam) or restart 32K with muon — TBD.
 
 ## Changelog
