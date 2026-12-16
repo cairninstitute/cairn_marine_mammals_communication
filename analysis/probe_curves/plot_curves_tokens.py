@@ -23,6 +23,12 @@ def load_val(arm):
     rows = [l.split("\t") for l in (D/f"{arm}_val.tsv").read_text().splitlines() if l.strip()]
     return [(float(r[0]), float(r[1])) for r in rows]
 
+def load_train(arm):
+    p = D/f"{arm}_train.tsv"
+    if not p.exists(): return []
+    rows = [l.split("\t") for l in p.read_text().splitlines() if l.strip()]
+    return [(float(r[0]), float(r[2])) for r in rows]   # iter, lm loss
+
 plt.rcParams.update({"font.size": 11, "font.family": "DejaVu Sans",
                      "axes.edgecolor": TEXT2, "text.color": TEXT,
                      "axes.labelcolor": TEXT, "xtick.color": TEXT2, "ytick.color": TEXT2})
@@ -49,17 +55,33 @@ for arm, label, c, dash, tpi, (ox, oy) in ARMS:
     ax.annotate(label, xy=(x[-1], y[-1]), xytext=(ox, oy), textcoords="offset points",
                 va="center", ha=ha, color=c, fontsize=9.5, fontweight="bold", zorder=6)
 
+# Arm A — live 32K muon probe (gpt_moe, 3e-4). aqua DASHED (muon) to pair with
+# v3's aqua solid (adam) = the muon-vs-adam comparison at 32K. Sparse val so far,
+# so draw its train-loss trace (thin) for the visible curve + val dots on top.
+tr = load_train("gpt_moe_muon_32k")
+if tr:
+    xt = [it * TOK_32K / 1e9 for it, _ in tr]; yt = [v for _, v in tr]
+    ax.plot(xt, yt, color=AQUA, lw=1.3, dashes=(5, 3), alpha=0.8, zorder=3)
+    va = load_val("gpt_moe_muon_32k")
+    if va:
+        xv = [it * TOK_32K / 1e9 for it, _ in va]; yv = [v for _, v in va]
+        ax.plot(xv, yv, color=AQUA, lw=0, marker="o", ms=7, mec="white", mew=1.1, zorder=5)
+    ax.annotate("gpt_moe · muon · 32K\n(Arm A, live — train trace)",
+                xy=(xt[-1], yt[-1]), xytext=(6, -2), textcoords="offset points",
+                va="center", ha="left", color=AQUA, fontsize=9, fontweight="bold", zorder=6)
+
 ax.grid(True, color=GRID, lw=0.8, alpha=0.7); ax.set_axisbelow(True)
 for s in ("top", "right"): ax.spines[s].set_visible(False)
 ax.set_xlim(0, 1.85)
+ax.set_ylim(5.2, 6.7)   # focus on the useful band; Arm A's random-init warmup (~9) clips off-top
 ax.set_xlabel("tokens consumed  (billions)")
 ax.set_ylabel("validation loss  (lower is better)")
 ax.set_title("x-axis is TOKENS, not iterations — 32K sees 4× tokens/iter, so its 3 evals reach further right",
              fontsize=10, color=TEXT2, loc="left", pad=6)
 
 fig.text(0.5, 0.012,
-         "Caveat: loss not strictly comparable across context length (32K has a structural edge). "
-         "32K paused at iter 1500; warmstart 32K run excluded.",
+         "Caveat: cross-context loss not strictly comparable. v3 (adam) paused @1500; "
+         "Arm A (muon) live — train trace shown, val dots fill in as evals land.",
          ha="center", color=TEXT2, fontsize=8.5)
 fig.tight_layout(rect=[0, 0.03, 1, 0.945])
 out = D/"probe_curves_tokens.png"
