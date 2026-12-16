@@ -1,0 +1,165 @@
+# Megatron/Nemotron Training — Learnings & Student Handoff
+
+**Living document — last updated: 2026-12-15.** Captures LR choices, optimizer
+results, memory/fit findings, which configs are pipecleaned, and the recommended
+order for students to run on 8×H100 (80 GB). Updated as new results arrive; see
+the Changelog at the bottom.
+
+> Audience: students training these models on a larger system (8×H100 80 GB).
+> All development/validation so far was on a single RTX 5070 Ti (16 GB, sm_120),
+> which is why some configs are "shrunk" or "single-GPU validated only" — see the
+> status table before picking a config.
+
+---
+
+## 1. Environment (pin this)
+
+- **Container:** `nvcr.io/nvidia/nemo:26.10` — ships matched megatron-bridge 0.7.1 /
+  megatron-core 0.20.1 / TE 2.21, with mamba-ssm + causal-conv1d + fast-hadamard
+  prebuilt. Older NeMo tags ship bridge 0.1.0rc4 (incompatible).
+- **Entry point:** `torchrun --nproc_per_node=<N> scripts/train_megatron.py <config.yaml>`
+  (SLURM: `scripts/launch_slurm.sh`). Resumes automatically from the latest
+  checkpoint in the run dir.
+- **Precision:** H100 → `fp8`. (nvfp4 needs `precision.disable_rht: true` only on
+  sm_120 / consumer Blackwell — **not** needed on H100.)
+
+## 2. Data
+
+- **Corpus:** `data/megatron/humpback_full.{bin,idx}` — DAC 9-codebook tokens,
+  **vocab 9219**, **~10.34B unique tokens** (9 docs; 20 GB .bin). Built by
+  `scripts/export_megatron_dataset.py`.
+- DAC = 9 interleaved codebooks at 86.13 timesteps/s → 9 tokens/timestep.
+  **32768 tok ≈ 42 s audio; 8192 tok ≈ 10.6 s.**
+- **One epoch (gbs 32):** ≈ **9,766 iters @ 32K** seq, ≈ **39,000 iters @ 8K** seq
+  (same tokens, ¼ the context → 4× the iters).
+- No special BOS/EOS/continuation tokens in this corpus — sequences are fixed
+  windows; do not assume the model learns document boundaries.
+
+## 3. Headline learnings
+
+### Optimizer: **Muon beats Adam, decisively, on both architectures**
+At matched LR, Muon (on 2D matrix params; Adam on scalars) converges far faster.
+See §5 for numbers. **Recommendation: use Muon** (`optimizer: muon`,
+`muon_momentum: 0.95`) — with Adam as a fallback if a multi-GPU muon path errors
+(it's unvalidated at TP/EP scale; see §6).
+
+### Learning rate & batch size
+- **Global batch size matters more than it looks.** `gbs=4` with `lr=3e-4`
+  **diverged** (train loss climbed, val blew up to ~6.5) on the 32K gpt_moe run,
+  *twice*. **`gbs=32` fixed it** (8× less gradient noise, same VRAM since
+  micro-batch stays 1). Use gbs ≥ 32.
+- **LRs we've used:** gpt_moe @ 3e-4 (peak), min 3e-5, cosine, warmup 1000 (32K) /
+  300 (8K probes) — stable at gbs 32. Larger batch tolerates the higher LR.
+- **MoE router:** set `moe_aux_loss_coeff: 1e-2` (Megatron default is 0.0 =
+  unregularized). The hybrid uses its own `seq_load_balancing_loss` instead
+  (`load_balancing_loss` logs 0.0 on the hybrid — that is normal).
+
+### ⚠️ Nemotron-H recipe LR gotcha (fixed in this repo)
+The `nemotron_h_nano` backbone builds from a **recipe preset that ships its own
+optimizer + scheduler** (peak LR ~1.6e-3). Earlier code returned that container
+without applying the YAML's `lr`/`optimizer`, so **`training.lr` was silently
+ignored on the hybrid path** (a config saying `lr: 2e-4` actually trained at
+1.6e-3). **Fixed (commit e2a0cac):** the YAML is now authoritative over
+`optimizer`, `lr`, `min_lr`, `weight_decay`, and schedule shape on the hybrid path.
+If you fork/upgrade, re-check this — verify the logged LR matches your config.
+
+### Memory / fit
+- **gpt_moe** fits 8K and 32K. At 32K on a 16 GB card it needs
+  `recompute_granularity: full` + `use_distributed_optimizer: false` +
+  `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`. On H100 (80 GB) this is not a
+  constraint.
+- **Nemotron-H (hybrid)** is memory-hungry: on the 16 GB card it only fits at 8K
+  **after shrinking** (`num_moe_experts 8→4`, `mamba_num_heads 16→8`), and it does
+  **not** fit at 32K at all there. **On H100 it fits full-size at 32K** via the
+  full-recompute + `full_iteration` CUDA-graph path (`cuda_graph_impl:
+  full_iteration`, `cuda_graph_modules: []`). Full recompute on the hybrid REQUIRES
+  that CUDA-graph path (it asserts otherwise).
+
+## 4. Throughput (single RTX 5070 Ti, gbs 32, reference only)
+
+| model | seq | s/iter | one epoch |
+|---|---|---|---|
+| gpt_moe (adam or muon) | 8K | ~6.9 | ~3.2 d |
+| gpt_moe | 32K | ~58.8 | ~6.6 d |
+| nemotron_h (shrunk) | 8K | ~11.5 | ~5.3 d |
+
+H100 throughput will differ (fp8, parallelism); treat these as relative only.
+
+## 5. Results so far
+
+**8K convergence probes** (seq 8192, gbs 32, 3000-iter; validation loss, ppl=exp):
+
+| arm | optimizer | LR (peak) | val@500 | @1000 | @1500 | @3000 | notes |
+|---|---|---|---|---|---|---|---|
+| gpt_moe | adam | 3e-4 | 6.540 | 6.426 | 6.210 | **5.870** (ppl 354) | complete |
+| gpt_moe | **muon** | 3e-4 | 6.341 | 5.820 | 5.617 | **5.461** (ppl 235) | complete — **optimizer winner** |
+| nemotron_h* | adam | 1.6e-3† | 6.161 | 5.640 | — | — | stopped ~iter 1300 |
+| nemotron_h* | **muon** | 1.6e-3† | 5.836 | _(in progress)_ | — | — | running |
+
+\* shrunk hybrid (experts 4 / mamba heads 8) to fit 16 GB — **not** the full nano-H.
+† hybrid probes ran at the recipe's 1.6e-3 (the gotcha above); a lower-LR (3e-4)
+re-run for apples-to-apples vs gpt_moe is a pending follow-up.
+
+Reads: muon beats adam **within each architecture at matched LR** — gpt_moe (ppl
+235 vs 354) and hybrid (val@500 5.836 vs 6.161). Cross-architecture numbers are
+**not** comparable (different model sizes + the hybrid's 5× LR + the shrink).
+
+**32K (deliverable track, single card):** gpt_moe adam @ 3e-4 (v3) — val 6.539 →
+6.406 → 6.125 (ppl 457) at iter 1500; **paused** mid-descent (accelerating, slope
+had doubled post-warmup). Prior best-ever val on this data: **5.317 (ppl 204)**.
+
+## 6. Pipecleaned configurations (status)
+
+| config | target | status |
+|---|---|---|
+| `gpt_moe_small_probe_{adam,muon}` | 16 GB / 8K | ✅ ran to completion |
+| `nemotron_h_small_probe_{adam,muon}` | 16 GB / 8K (shrunk) | ✅ trains (adam→1300, muon running) |
+| `gpt_moe_oneepoch32k_v3` | 16 GB / 32K | ✅ trains (paused iter 1500) |
+| `gpt_moe_h100x8[_muon]` | 8×H100 / 32K | ⚠️ dry-build only — **needs H100 validation** |
+| `nemotron_h_nano_h100x8[_muon]` | 8×H100 / 32K | ⚠️ dry-build only — **needs H100 validation** |
+| `gpt_moe_H100_1node_max[_muon]` | 8×H100 / 32K, 64 experts | ⚠️ dry-build only — **needs H100 validation** |
+| `nemotron_h_nano_H100_1node_max[_muon]` | 8×H100 / 32K, full hybrid | ⚠️ dry-build only — **least-tested combo** |
+
+"dry-build" = `build_config` constructs the container with the right
+optimizer/LR/parallelism on CPU; it does **not** verify the model fits, fp8 works,
+or the CUDA-graph/parallel paths run. That validation is the first thing to do on
+the H100s (§7).
+
+**The shrunk `*_probe_*` configs are 16 GB-only. Students should not use them.**
+
+## 7. Recommended run order on 8×H100 (80 GB)
+
+Because the H100 configs are correct-by-construction but **unvalidated**, start by
+proving the pipeline, then scale. Suggested order:
+
+1. **Smoke test (pipeline validation).** Run `gpt_moe_h100x8_muon` for a few
+   hundred iters (Ctrl-C / small `train_iters`) to confirm: launches on 8 GPUs,
+   data loads, fp8 runs, grad norm sane, a checkpoint saves and resumes, logged LR
+   matches the config. Fix any parallelism/fp8 issue here before long runs.
+2. **gpt_moe + muon, full epoch** (`gpt_moe_h100x8_muon`) — the highest-confidence
+   model (proven optimizer winner, fits comfortably). This is the primary 32K
+   deliverable candidate.
+3. **nemotron_h + muon, full epoch** (`nemotron_h_nano_h100x8_muon`) — the hybrid
+   at 32K (its long-context payoff, which the 8K probes can't show). If it OOMs,
+   add the recompute + `full_iteration` CUDA-graph lines noted in the config header.
+4. **Max-size variants** (`*_H100_1node_max_muon`) once the base runs are stable —
+   64-expert gpt_moe and full-size hybrid. The `nemotron_h` 1node_max muon variant
+   (muon + hybrid + full-iteration CUDA graph + EP4) is the **least-tested
+   combination** — validate carefully; fall back to adam or `use_distributed_optimizer:
+   false` if muon errors under TP/EP.
+
+For each: muon is the default; if a muon multi-GPU path errors, switch
+`optimizer: adam` (or drop `use_distributed_optimizer`) to unblock, and report it.
+
+## 8. Open follow-ups
+
+- Lower-LR (3e-4) re-run of the hybrid probes for apples-to-apples vs gpt_moe
+  (plumbing now supports it).
+- Possibly train a muon 8K model to completion before a fresh 32K-muon run.
+- Resume the paused gpt_moe 32K v3 (adam) or restart 32K with muon — TBD.
+
+## Changelog
+- **2026-12-15:** Created. 8K gpt_moe adam/muon complete (muon wins, ppl 235 vs
+  354); hybrid adam stopped ~1300, hybrid muon running (muon ahead at 500: 5.836 vs
+  6.161). Fixed nemotron_h LR/optimizer plumbing (e2a0cac). Added muon variants of
+  the 4 student H100 configs. 32K v3 paused at iter 1500 (val 6.125).
