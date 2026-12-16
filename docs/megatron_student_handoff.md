@@ -94,20 +94,27 @@ H100 throughput will differ (fp8, parallelism); treat these as relative only.
 | gpt_moe | adam | 3e-4 | 6.540 | 6.426 | 6.210 | **5.870** (ppl 354) | complete |
 | gpt_moe | **muon** | 3e-4 | 6.341 | 5.820 | 5.617 | **5.461** (ppl 235) | complete — **optimizer winner** |
 | nemotron_h* | adam | 1.6e-3† | 6.161 | 5.640 | — | — | stopped ~iter 1300 |
-| nemotron_h* | **muon** | 1.6e-3† | 5.836 | 5.550 | 5.457 | — | running (iter ~2890; @2000 5.402/ppl222, **@2500 5.343/ppl209**) |
+| nemotron_h* | **muon** | 1.6e-3† | 5.836 | 5.550 | 5.457 | **5.315** (ppl 203) | **complete** — monotonic 342→257→234→222→209→**203**; edges old best 204‡ |
 
 \* shrunk hybrid (experts 4 / mamba heads 8) to fit 16 GB — **not** the full nano-H.
 † hybrid probes ran at the recipe's 1.6e-3 (the gotcha above); a lower-LR (3e-4)
 re-run for apples-to-apples vs gpt_moe is a pending follow-up.
+‡ **ppl across context lengths is NOT comparable**: the old best is a 32K model
+(more context ⇒ easier next-token ⇒ lower ppl). That an **8K** hybrid edges it (203
+vs 204) is notable *despite* the shorter-context disadvantage — but the hybrid is a
+larger/different (shrunk) arch at 5× LR, so this is a promising signal, not a
+like-for-like win. See §5.1.
 
 Reads: muon beats adam **within each architecture at matched LR** — gpt_moe (ppl
-235 vs 354) and hybrid (val@500 5.836 vs 6.161; @1000 5.550 vs 5.640). But the
-hybrid pattern differs from gpt_moe: muon takes a big *early* lead then adam's
-steeper mid-slope narrows it (gap 0.325 @500 → 0.090 @1000), whereas on gpt_moe
-muon *widened* its lead. Muon is still ahead at both paired hybrid points and much
-more stable (grad norm ~0.15 vs adam's ~0.2–0.3), but the hybrid margin is modest,
-not decisive. Cross-architecture numbers are **not** comparable (different model
-sizes + the hybrid's 5× LR + the shrink).
+235 vs 354) and hybrid (val@500 5.836 vs 6.161; @1000 5.550 vs 5.640; adam was
+stopped ~1300 so there's no adam@3000 to compare the muon endpoint against, but
+muon led at every matched eval). The two architectures descend differently: on
+gpt_moe muon *widened* its lead; on hybrid muon took a big *early* lead that adam's
+steeper mid-slope briefly narrowed (gap 0.325 @500 → 0.090 @1000) before muon ran
+on to a clean **monotonic** finish (ppl 234→222→209→**203** over iters 1500–3000),
+grad norm falling to ~0.08 — extremely stable the whole way. Cross-architecture
+numbers are **not** comparable (different model sizes + the hybrid's 5× LR + the
+shrink).
 
 **32K (deliverable track, single card):** gpt_moe adam @ 3e-4 (v3) — val 6.539 →
 6.406 → 6.125 (ppl 457) at iter 1500; **paused** mid-descent (accelerating, slope
@@ -133,12 +140,15 @@ gpt_moe run at iter ~36k (well into training). Current standings:
 |---|---|---|---|---|
 | **old best** | 32K | **204** | — | ~36k iters, well-trained |
 | gpt_moe-muon | 8K | **235** | +31 | after only 3000 iters |
-| hybrid-muon | 8K | **209** | +5 | iter 2500, still running — now matches the warmstart-32K best (ppl 209), closing on 204 |
+| **hybrid-muon** | 8K | **203** | **−1** | **complete (3000 iters)** — first run to cross 204, at 8K ‡ |
 | v3 gpt_moe (paused) | 32K | 457 | +253 | only iter 1500, mid-descent |
 
-**Nothing has beaten 204 yet**, but gpt_moe-muon reached **235 in just 3000 iters**
-(~12× less training, ¼ the context) — strong evidence a full-epoch muon run clears
-204 comfortably.
+**hybrid-muon crossed 204** (ppl 203 at iter 3000) — the first model to do so, and at
+**8K** context (a structural ppl *disadvantage* vs the 32K old best), though with a
+larger/different shrunk arch at 5× LR, so it's a strong signal rather than a clean
+like-for-like win. gpt_moe-muon reached **235 in just 3000 iters** (~12× less
+training, ¼ the context). Together: strong evidence a **full-epoch muon run at 32K**
+clears 204 comfortably — which is exactly the deliverable now in flight.
 
 > ⚠️ **Perplexity is NOT directly comparable across context lengths.** The old best
 > is a 32K (42 s) model; the probes are 8K (10 s). More context makes next-token
@@ -201,6 +211,11 @@ For each: muon is the default; if a muon multi-GPU path errors, switch
 - Resume the paused gpt_moe 32K v3 (adam) or restart 32K with muon — TBD.
 
 ## Changelog
+- **2026-12-16 (hybrid-muon COMPLETE):** full 8K muon series 342→257→234→222→209→**203**
+  (val 5.315 @ iter 3000). First run to cross the old best (204), at 8K context, grad
+  norm falling to ~0.08 — clean monotonic descent, no instability. Caveats: shrunk/larger
+  hybrid arch at 5× LR, and 8K-vs-32K ppl not comparable (‡). §5/§5.1 finalized; backstop
+  monitor retired. Corroborates the 32K-muon deliverable (probes + week run already in flight).
 - **2026-12-16 (eval 4-5):** hybrid-muon val@2000 = 5.402 (ppl 222), @2500 = 5.343
   (**ppl 209**) — now ties the warmstart-32K best and is only +5 ppl from the all-time
   best (204), at 8K context and still descending (grad norm ~0.08, very stable). One
