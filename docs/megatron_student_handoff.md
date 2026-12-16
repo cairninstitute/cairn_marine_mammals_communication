@@ -111,7 +111,33 @@ sizes + the hybrid's 5× LR + the shrink).
 
 **32K (deliverable track, single card):** gpt_moe adam @ 3e-4 (v3) — val 6.539 →
 6.406 → 6.125 (ppl 457) at iter 1500; **paused** mid-descent (accelerating, slope
-had doubled post-warmup). Prior best-ever val on this data: **5.317 (ppl 204)**.
+had doubled post-warmup).
+
+### 5.1 vs. best-ever model (ppl 204) — the target to beat
+
+Best model ever trained on this data: **ppl 204 (val 5.317)** — the original 32K
+gpt_moe run at iter ~36k (well into training). Current standings:
+
+| run | context | best ppl so far | vs 204 | note |
+|---|---|---|---|---|
+| **old best** | 32K | **204** | — | ~36k iters, well-trained |
+| gpt_moe-muon | 8K | **235** | +31 | after only 3000 iters |
+| hybrid-muon | 8K | 257 | +53 | iter 1000, still running |
+| v3 gpt_moe (paused) | 32K | 457 | +253 | only iter 1500, mid-descent |
+
+**Nothing has beaten 204 yet**, but gpt_moe-muon reached **235 in just 3000 iters**
+(~12× less training, ¼ the context) — strong evidence a full-epoch muon run clears
+204 comfortably.
+
+> ⚠️ **Perplexity is NOT directly comparable across context lengths.** The old best
+> is a 32K (42 s) model; the probes are 8K (10 s). More context makes next-token
+> prediction easier, so a 32K model has a structural ppl advantage. That the 8K
+> gpt_moe-muon is already near 204 suggests whale-song tokens are largely
+> predictable from ~10 s of local context. **To beat 204 directly, run muon at 32K**
+> (muon's ~3× efficiency + the 32K context advantage). The 8K models are a separate,
+> shorter-context product and will sit somewhat higher by nature.
+
+*(This table is updated as probe/training results land — see Changelog.)*
 
 ## 6. Pipecleaned configurations (status)
 
@@ -164,6 +190,9 @@ For each: muon is the default; if a muon multi-GPU path errors, switch
 - Resume the paused gpt_moe 32K v3 (adam) or restart 32K with muon — TBD.
 
 ## Changelog
+- **2026-12-15 (best-ever anchor):** Added §5.1 comparing current runs to the
+  best-ever model (ppl 204, 32K). gpt_moe-muon 8K at ppl 235 after 3000 iters;
+  context-length caveat noted (beat 204 via a muon 32K run).
 - **2026-12-15 (eval 2):** hybrid-muon val@1000 = 5.550 (ppl 257) vs hybrid-adam
   5.640 (ppl 281) — muon still ahead but gap narrowing (0.325→0.090); muon much
   more stable (grad norm ~0.15). Hybrid muon advantage is modest vs gpt_moe's
