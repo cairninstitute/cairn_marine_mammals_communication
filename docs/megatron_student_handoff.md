@@ -94,7 +94,7 @@ H100 throughput will differ (fp8, parallelism); treat these as relative only.
 | gpt_moe | adam | 3e-4 | 6.540 | 6.426 | 6.210 | **5.870** (ppl 354) | complete |
 | gpt_moe | **muon** | 3e-4 | 6.341 | 5.820 | 5.617 | **5.461** (ppl 235) | complete — **optimizer winner** |
 | nemotron_h* | adam | 1.6e-3† | 6.161 | 5.640 | — | — | stopped ~iter 1300 |
-| nemotron_h* | **muon** | 1.6e-3† | 5.836 | 5.550 (ppl 257) | — | — | running |
+| nemotron_h* | **muon** | 1.6e-3† | 5.836 | 5.550 | 5.457 (ppl 234) | — | running (iter 1650) |
 
 \* shrunk hybrid (experts 4 / mamba heads 8) to fit 16 GB — **not** the full nano-H.
 † hybrid probes ran at the recipe's 1.6e-3 (the gotcha above); a lower-LR (3e-4)
@@ -122,7 +122,7 @@ gpt_moe run at iter ~36k (well into training). Current standings:
 |---|---|---|---|---|
 | **old best** | 32K | **204** | — | ~36k iters, well-trained |
 | gpt_moe-muon | 8K | **235** | +31 | after only 3000 iters |
-| hybrid-muon | 8K | 257 | +53 | iter 1000, still running |
+| hybrid-muon | 8K | 234 | +30 | iter 1500, still running (below gpt_moe-muon's final 235) |
 | v3 gpt_moe (paused) | 32K | 457 | +253 | only iter 1500, mid-descent |
 
 **Nothing has beaten 204 yet**, but gpt_moe-muon reached **235 in just 3000 iters**
@@ -190,6 +190,10 @@ For each: muon is the default; if a muon multi-GPU path errors, switch
 - Resume the paused gpt_moe 32K v3 (adam) or restart 32K with muon — TBD.
 
 ## Changelog
+- **2026-12-15 (eval 3):** hybrid-muon val@1500 = 5.457 (ppl 234) — already below
+  gpt_moe-muon's final @3000 (5.461/ppl 235) at half the iters, and the lowest ppl
+  of any current run. Slope flattening as LR decays; grad norm ~0.12 (very stable).
+  Still above old best 204, and still confounded by 5× LR + larger model.
 - **2026-12-15 (best-ever anchor):** Added §5.1 comparing current runs to the
   best-ever model (ppl 204, 32K). gpt_moe-muon 8K at ppl 235 after 3000 iters;
   context-length caveat noted (beat 204 via a muon 32K run).
