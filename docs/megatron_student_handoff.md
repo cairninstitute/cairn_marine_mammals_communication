@@ -1,6 +1,6 @@
 # Megatron/Nemotron Training — Learnings & Student Handoff
 
-**Living document — last updated: 2026-12-15.** Captures LR choices, optimizer
+**Living document — last updated: 2026-12-16.** Captures LR choices, optimizer
 results, memory/fit findings, which configs are pipecleaned, and the recommended
 order for students to run on 8×H100 (80 GB). Updated as new results arrive; see
 the Changelog at the bottom.
@@ -94,7 +94,7 @@ H100 throughput will differ (fp8, parallelism); treat these as relative only.
 | gpt_moe | adam | 3e-4 | 6.540 | 6.426 | 6.210 | **5.870** (ppl 354) | complete |
 | gpt_moe | **muon** | 3e-4 | 6.341 | 5.820 | 5.617 | **5.461** (ppl 235) | complete — **optimizer winner** |
 | nemotron_h* | adam | 1.6e-3† | 6.161 | 5.640 | — | — | stopped ~iter 1300 |
-| nemotron_h* | **muon** | 1.6e-3† | 5.836 | 5.550 | 5.457 (ppl 234) | — | running (iter 1650) |
+| nemotron_h* | **muon** | 1.6e-3† | 5.836 | 5.550 | 5.457 | — | running (iter ~2890; @2000 5.402/ppl222, **@2500 5.343/ppl209**) |
 
 \* shrunk hybrid (experts 4 / mamba heads 8) to fit 16 GB — **not** the full nano-H.
 † hybrid probes ran at the recipe's 1.6e-3 (the gotcha above); a lower-LR (3e-4)
@@ -133,7 +133,7 @@ gpt_moe run at iter ~36k (well into training). Current standings:
 |---|---|---|---|---|
 | **old best** | 32K | **204** | — | ~36k iters, well-trained |
 | gpt_moe-muon | 8K | **235** | +31 | after only 3000 iters |
-| hybrid-muon | 8K | 234 | +30 | iter 1500, still running (below gpt_moe-muon's final 235) |
+| hybrid-muon | 8K | **209** | +5 | iter 2500, still running — now matches the warmstart-32K best (ppl 209), closing on 204 |
 | v3 gpt_moe (paused) | 32K | 457 | +253 | only iter 1500, mid-descent |
 
 **Nothing has beaten 204 yet**, but gpt_moe-muon reached **235 in just 3000 iters**
@@ -201,6 +201,10 @@ For each: muon is the default; if a muon multi-GPU path errors, switch
 - Resume the paused gpt_moe 32K v3 (adam) or restart 32K with muon — TBD.
 
 ## Changelog
+- **2026-12-16 (eval 4-5):** hybrid-muon val@2000 = 5.402 (ppl 222), @2500 = 5.343
+  (**ppl 209**) — now ties the warmstart-32K best and is only +5 ppl from the all-time
+  best (204), at 8K context and still descending (grad norm ~0.08, very stable). One
+  eval (iter 3000) remains. Strong corroboration for the 32K muon direction.
 - **2026-12-15 (token-axis figure):** Added §5 figure — val loss vs. tokens for the
   4 8K probe arms + 32K v3 + old-best reference. New script
   `analysis/probe_curves/plot_curves_tokens.py`. Token axis required to co-plot 8K
