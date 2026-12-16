@@ -165,7 +165,7 @@ clears 204 comfortably — which is exactly the deliverable now in flight.
 | config | target | status |
 |---|---|---|
 | `gpt_moe_small_probe_{adam,muon}` | 16 GB / 8K | ✅ ran to completion |
-| `nemotron_h_small_probe_{adam,muon}` | 16 GB / 8K (shrunk) | ✅ trains (adam→1300, muon running) |
+| `nemotron_h_small_probe_{adam,muon}` | 16 GB / 8K (shrunk) | ✅ complete (muon final ppl 203 — crossed old best 204) |
 | `gpt_moe_oneepoch32k_v3` | 16 GB / 32K | ✅ trains (paused iter 1500) |
 | `gpt_moe_h100x8[_muon]` | 8×H100 / 32K | ⚠️ dry-build only — **needs H100 validation** |
 | `nemotron_h_nano_h100x8[_muon]` | 8×H100 / 32K | ⚠️ dry-build only — **needs H100 validation** |
