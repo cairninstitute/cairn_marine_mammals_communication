@@ -66,7 +66,7 @@ axR.set_title("nemotron_h ran ~5× hotter (recipe preset LR) — a confound for 
               fontsize=10, color=TEXT2, loc="left", pad=6)
 axR.set_xlabel("iteration")
 
-fig.text(0.5, 0.004, "nemotron_h arms: adam stopped ~iter 1300; muon in progress (~iter 2070 of 3000, val@2000 ppl ~222)",
+fig.text(0.5, 0.004, "nemotron_h arms: adam stopped ~iter 1300; muon COMPLETE at 3000 (val 5.315, ppl ~203 — crosses old best 204)",
          ha="center", color=TEXT2, fontsize=9)
 fig.tight_layout(rect=[0, 0.02, 1, 0.955])
 out = D/"probe_curves.png"
