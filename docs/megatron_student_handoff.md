@@ -113,6 +113,17 @@ sizes + the hybrid's 5× LR + the shrink).
 6.406 → 6.125 (ppl 457) at iter 1500; **paused** mid-descent (accelerating, slope
 had doubled post-warmup).
 
+![Validation loss vs. tokens consumed](../analysis/probe_curves/probe_curves_tokens.png)
+
+*Figure: val loss vs. **tokens** (not iterations) for the four 8K probe arms + the
+32K v3 run, with the old-best reference (5.317). The token axis is required because
+32K sees 4× tokens/iter — v3's 3 evals (0.52/1.05/1.57 B) reach further right than
+the 8K probes (0.79 B @ iter 3000). The warmstart 32K run is excluded (not from
+random init). **Cross-context loss is not strictly comparable** (32K has a
+structural edge), so v3's position relative to the 8K curves is directional only.
+Regenerate with `python3 analysis/probe_curves/plot_curves_tokens.py`. The
+iteration-axis 8K-only comparison lives in `analysis/probe_curves/probe_curves.png`.*
+
 ### 5.1 vs. best-ever model (ppl 204) — the target to beat
 
 Best model ever trained on this data: **ppl 204 (val 5.317)** — the original 32K
@@ -190,6 +201,10 @@ For each: muon is the default; if a muon multi-GPU path errors, switch
 - Resume the paused gpt_moe 32K v3 (adam) or restart 32K with muon — TBD.
 
 ## Changelog
+- **2026-12-15 (token-axis figure):** Added §5 figure — val loss vs. tokens for the
+  4 8K probe arms + 32K v3 + old-best reference. New script
+  `analysis/probe_curves/plot_curves_tokens.py`. Token axis required to co-plot 8K
+  and 32K fairly (32K = 4× tokens/iter); warmstart 32K excluded.
 - **2026-12-15 (eval 3):** hybrid-muon val@1500 = 5.457 (ppl 234) — already below
   gpt_moe-muon's final @3000 (5.461/ppl 235) at half the iters, and the lowest ppl
   of any current run. Slope flattening as LR decays; grad norm ~0.12 (very stable).
