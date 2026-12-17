@@ -1,6 +1,6 @@
 # Megatron/Nemotron Training — Learnings & Student Handoff
 
-**Living document — last updated: 2026-12-16.** Captures LR choices, optimizer
+**Living document — last updated: 2026-12-17.** Captures LR choices, optimizer
 results, memory/fit findings, which configs are pipecleaned, and the recommended
 order for students to run on 8×H100 (80 GB). Updated as new results arrive; see
 the Changelog at the bottom.
@@ -120,14 +120,35 @@ shrink).
 6.406 → 6.125 (ppl 457) at iter 1500; **paused** mid-descent (accelerating, slope
 had doubled post-warmup).
 
+**32K muon LR probes (1000-iter each, gbs 32, eval@250):** two arms to pick the
+week-run LR — both muon, fit confirmed (~11 GB of 16, 58 s/iter, no OOM):
+
+| arm | LR (peak) | val@250 | @500 | @750 | @1000 | notes |
+|---|---|---|---|---|---|---|
+| Arm A | 3e-4 | 6.505 | 6.231 | 5.879 | **5.758** (ppl 317) | clean |
+| **Arm B** | **6e-4** | 6.473 | 6.122 | 5.757 | **5.649** (ppl 284) | **winner — better at all 4 evals** |
+
+6e-4 beat 3e-4 at **every** matched eval (−0.033, −0.109, −0.122, −0.108), with a
+durable ~0.10 train-loss lead through LR decay and clean grads (one transient
+warmup spike at iter 75 that fully recovered by iter 100; 0 NaN). Arm B@750 (5.757)
+already matched Arm A@1000 (5.758). Both decisively beat v3 adam at matched tokens
+(~0.6+ lower), re-confirming muon at 32K. **Chosen LR = 6e-4.**
+
+**→ One-epoch 32K deliverable LAUNCHED 2026-12-17 ~20:28 UTC** —
+`gpt_moe_oneepoch32k_muon_6e4.yaml`, muon, lr 6e-4, 9766 iters (~6.6 days),
+`runs/oneepoch_moe32k_muon`, eval/save every 500, most_recent_k 3 + keep_best
+sidecar. Targets the old best (ppl 204 / val 5.317).
+
 ![Validation loss vs. tokens consumed](../analysis/probe_curves/probe_curves_tokens.png)
 
-*Figure: val loss vs. **tokens** (not iterations) for the four 8K probe arms + the
-32K v3 run, with the old-best reference (5.317). The token axis is required because
-32K sees 4× tokens/iter — v3's 3 evals (0.52/1.05/1.57 B) reach further right than
-the 8K probes (0.79 B @ iter 3000). The warmstart 32K run is excluded (not from
-random init). **Cross-context loss is not strictly comparable** (32K has a
-structural edge), so v3's position relative to the 8K curves is directional only.
+*Figure: val loss vs. **tokens** (not iterations) for the four 8K probe arms, the
+32K v3 adam run, both 32K muon LR probes (3e-4 dashed / 6e-4 dotted), and the 32K
+muon **week-run deliverable** (6e-4, thick solid — extends as evals land every 500
+iters), with the old-best reference (5.317). The token axis is required because
+32K sees 4× tokens/iter — the 32K evals reach further right than the 8K probes.
+The warmstart 32K run is excluded (not from random init). **Cross-context loss is
+not strictly comparable** (32K has a structural edge), so the 32K curves' position
+relative to the 8K curves is directional only.
 Regenerate with `python3 analysis/probe_curves/plot_curves_tokens.py`. The
 iteration-axis 8K-only comparison lives in `analysis/probe_curves/probe_curves.png`.*
 
@@ -141,6 +162,8 @@ gpt_moe run at iter ~36k (well into training). Current standings:
 | **old best** | 32K | **204** | — | ~36k iters, well-trained |
 | gpt_moe-muon | 8K | **235** | +31 | after only 3000 iters |
 | **hybrid-muon** | 8K | **203** | **−1** | **complete (3000 iters)** — first run to cross 204, at 8K ‡ |
+| gpt_moe-muon-6e4 | 32K | 284 | +80 | after only **1000** iters (probe B); week run from here |
+| **32K muon week run** | 32K | *in flight* | — | **6e-4, one epoch (9766 iters) — the deliverable targeting 204** |
 | v3 gpt_moe (paused) | 32K | 457 | +253 | only iter 1500, mid-descent |
 
 **hybrid-muon crossed 204** (ppl 203 at iter 3000) — the first model to do so, and at
@@ -211,16 +234,24 @@ For each: muon is the default; if a muon multi-GPU path errors, switch
 
 ## 8. Open follow-ups
 
-- **QUEUED (after the week-long 32K run):** finish the shrunk hybrid-muon 8K to one
-  epoch via `nemotron_h_small_muon_oneepoch8k.yaml` — a warmstart from iter_3000
-  (val 5.315/ppl 203) at the **1.6e-3** regime that produced that result, ~36,444
-  iters ≈ 4.9 days. Launch command + rationale in the config header. Blocked only by
-  single-GPU contention with the 32K deliverable.
+- **QUEUED (after the week-long 32K run):** one-epoch 8K muon run(s) — gpt_moe and/or
+  hybrid. Both warmstart from their iter_3000 probe checkpoints (confirmed = best-by-val;
+  kept at `runs/probe8k_{gpt_moe,nemotron_h}_muon/iter_0003000`). Plain resume is NOT
+  possible (schedule-extension trips the scheduler-consistency assertion) — must use
+  `finetune: true` (weights only, fresh optim/scheduler). hybrid config ready:
+  `nemotron_h_small_muon_oneepoch8k.yaml` (lr **1.6e-3** to match the ppl-203 regime,
+  ~36,444 iters ≈ 4.9 days); a gpt_moe twin is a trivial add. Blocked only by single-GPU
+  contention with the 32K deliverable.
 - Lower-LR (3e-4) re-run of the hybrid probes for apples-to-apples vs gpt_moe
   (plumbing now supports it).
 - Resume the paused gpt_moe 32K v3 (adam) or restart 32K with muon — TBD.
 
 ## Changelog
+- **2026-12-17 (WEEK RUN LAUNCHED):** 32K muon LR probes done — 6e-4 (Arm B) beat 3e-4
+  (Arm A) at all 4 evals (val@1000 5.649/ppl 284 vs 5.758/ppl 317), clean. Chosen LR=6e-4.
+  One-epoch 32K deliverable launched ~20:28 UTC (`gpt_moe_oneepoch32k_muon_6e4.yaml`,
+  9766 iters, ~6.6 days, `runs/oneepoch_moe32k_muon`, eval/save@500). 32K probe dirs
+  deleted; 8K muon probes trimmed to iter_3000 (best). §5/§5.1 + graph updated.
 - **2026-12-16 (hybrid-muon COMPLETE):** full 8K muon series 342→257→234→222→209→**203**
   (val 5.315 @ iter 3000). First run to cross the old best (204), at 8K context, grad
   norm falling to ~0.08 — clean monotonic descent, no instability. Caveats: shrunk/larger
