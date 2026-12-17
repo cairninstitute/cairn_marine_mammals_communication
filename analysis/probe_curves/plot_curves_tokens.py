@@ -6,18 +6,21 @@ from pathlib import Path
 D = Path(__file__).parent
 # color = architecture, linestyle = optimizer; aqua = the 32K from-scratch run
 BLUE, ORANGE, AQUA = "#257de0", "#f47230", "#00b894"
+TEAL2 = "#0a7f6b"  # darker teal = the 6e-4 muon family (probe + week deliverable)
 TEXT, TEXT2, GRID = "#191919", "#666666", "#d9d9d9"
 TOK_8K, TOK_32K = 262144, 1048576  # tokens/iter at gbs=32
 BEST = 5.317  # old best-ever model (ppl ~204)
 
-# key, label, color, dashes(None=solid), tokens/iter, end-label-offset(pts)
+# key, label, color, dashes(None=solid), tokens/iter, end-label-offset(pts), lw
 ARMS = [
-    ("gpt_moe_adam",     "gpt_moe · adam · 8K",    BLUE,   None,   TOK_8K,  (6, -2)),
-    ("gpt_moe_muon",     "gpt_moe · muon · 8K",    BLUE,   (5, 3), TOK_8K,  (6, 4)),
-    ("nemotron_h_adam",  "nemotron_h · adam · 8K", ORANGE, None,   TOK_8K,  (6, 8)),
-    ("nemotron_h_muon",  "nemotron_h · muon · 8K", ORANGE, (5, 3), TOK_8K,  (6, -4)),
-    ("gpt_moe_adam_32k", "gpt_moe · adam · 32K",   AQUA,   None,   TOK_32K, (6, 0)),
-    ("gpt_moe_muon_32k", "gpt_moe · muon · 32K",   AQUA,   (5, 3), TOK_32K, (6, 11)),
+    ("gpt_moe_adam",       "gpt_moe · adam · 8K",        BLUE,   None,   TOK_8K,  (6, -2), 2),
+    ("gpt_moe_muon",       "gpt_moe · muon · 8K",        BLUE,   (5, 3), TOK_8K,  (6, 4),  2),
+    ("nemotron_h_adam",    "nemotron_h · adam · 8K",     ORANGE, None,   TOK_8K,  (6, 8),  2),
+    ("nemotron_h_muon",    "nemotron_h · muon · 8K",     ORANGE, (5, 3), TOK_8K,  (6, -4), 2),
+    ("gpt_moe_adam_32k",   "gpt_moe · adam · 32K",       AQUA,   None,   TOK_32K, (6, 0),  2),
+    ("gpt_moe_muon_32k",   "gpt_moe · muon · 32K (3e-4 probe)", AQUA,  (5, 3), TOK_32K, (6, 11), 2),
+    ("gpt_moe_muon_32k_6e4","gpt_moe · muon · 32K (6e-4 probe)", TEAL2, (1, 1), TOK_32K, (6, -11), 2),
+    ("oneepoch_moe32k_muon","32K muon week run (6e-4)",  TEAL2,  None,   TOK_32K, (6, 0),  3),
 ]
 
 def load_val(arm):
@@ -45,11 +48,11 @@ ax.annotate(f"old best-ever model — val {BEST:.3f} (ppl ~204)",
             xytext=(0, 5), textcoords="offset points", va="bottom", ha="left",
             color=TEXT2, fontsize=9, fontstyle="italic")
 
-for arm, label, c, dash, tpi, (ox, oy) in ARMS:
+for arm, label, c, dash, tpi, (ox, oy), lw in ARMS:
     val = load_val(arm)
     if not val: continue
     x = [it * tpi / 1e9 for it, _ in val]; y = [v for _, v in val]
-    lk = dict(color=c, lw=2, alpha=0.95, marker="o", ms=7, mec="white", mew=1.1)
+    lk = dict(color=c, lw=lw, alpha=0.95, marker="o", ms=7, mec="white", mew=1.1)
     if dash: lk["dashes"] = dash
     ax.plot(x, y, zorder=4, **lk)
     ha = "left" if ox >= 0 else "right"
@@ -66,8 +69,8 @@ ax.set_title("x-axis is TOKENS, not iterations — 32K sees 4× tokens/iter, so 
              fontsize=10, color=TEXT2, loc="left", pad=6)
 
 fig.text(0.5, 0.012,
-         "Caveat: cross-context loss not strictly comparable. v3 (adam) paused @1500; "
-         "Arm A (muon) live — val curve extends as evals land.",
+         "Caveat: cross-context loss not strictly comparable. 6e-4 beat 3e-4 at all 4 probe evals; "
+         "week run (6e-4, one epoch) now live — its curve extends as evals land (every 500 iters).",
          ha="center", color=TEXT2, fontsize=8.5)
 fig.tight_layout(rect=[0, 0.03, 1, 0.945])
 out = D/"probe_curves_tokens.png"
