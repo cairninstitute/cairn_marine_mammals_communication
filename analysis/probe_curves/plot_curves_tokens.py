@@ -17,6 +17,7 @@ ARMS = [
     ("nemotron_h_adam",  "nemotron_h · adam · 8K", ORANGE, None,   TOK_8K,  (6, 8)),
     ("nemotron_h_muon",  "nemotron_h · muon · 8K", ORANGE, (5, 3), TOK_8K,  (6, -4)),
     ("gpt_moe_adam_32k", "gpt_moe · adam · 32K",   AQUA,   None,   TOK_32K, (6, 0)),
+    ("gpt_moe_muon_32k", "gpt_moe · muon · 32K",   AQUA,   (5, 3), TOK_32K, (6, 11)),
 ]
 
 def load_val(arm):
@@ -55,21 +56,6 @@ for arm, label, c, dash, tpi, (ox, oy) in ARMS:
     ax.annotate(label, xy=(x[-1], y[-1]), xytext=(ox, oy), textcoords="offset points",
                 va="center", ha=ha, color=c, fontsize=9.5, fontweight="bold", zorder=6)
 
-# Arm A — live 32K muon probe (gpt_moe, 3e-4). aqua DASHED (muon) to pair with
-# v3's aqua solid (adam) = the muon-vs-adam comparison at 32K. Sparse val so far,
-# so draw its train-loss trace (thin) for the visible curve + val dots on top.
-tr = load_train("gpt_moe_muon_32k")
-if tr:
-    xt = [it * TOK_32K / 1e9 for it, _ in tr]; yt = [v for _, v in tr]
-    ax.plot(xt, yt, color=AQUA, lw=1.3, dashes=(5, 3), alpha=0.8, zorder=3)
-    va = load_val("gpt_moe_muon_32k")
-    if va:
-        xv = [it * TOK_32K / 1e9 for it, _ in va]; yv = [v for _, v in va]
-        ax.plot(xv, yv, color=AQUA, lw=0, marker="o", ms=7, mec="white", mew=1.1, zorder=5)
-    ax.annotate("gpt_moe · muon · 32K\n(Arm A, live — train trace)",
-                xy=(xt[-1], yt[-1]), xytext=(6, -2), textcoords="offset points",
-                va="center", ha="left", color=AQUA, fontsize=9, fontweight="bold", zorder=6)
-
 ax.grid(True, color=GRID, lw=0.8, alpha=0.7); ax.set_axisbelow(True)
 for s in ("top", "right"): ax.spines[s].set_visible(False)
 ax.set_xlim(0, 1.85)
@@ -81,7 +67,7 @@ ax.set_title("x-axis is TOKENS, not iterations — 32K sees 4× tokens/iter, so 
 
 fig.text(0.5, 0.012,
          "Caveat: cross-context loss not strictly comparable. v3 (adam) paused @1500; "
-         "Arm A (muon) live — train trace shown, val dots fill in as evals land.",
+         "Arm A (muon) live — val curve extends as evals land.",
          ha="center", color=TEXT2, fontsize=8.5)
 fig.tight_layout(rect=[0, 0.03, 1, 0.945])
 out = D/"probe_curves_tokens.png"
