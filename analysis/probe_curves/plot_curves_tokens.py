@@ -62,7 +62,7 @@ ax.set_xlim(0, 1.85)
 ax.set_ylim(5.2, 6.7)   # focus on the useful band; Arm A's random-init warmup (~9) clips off-top
 ax.set_xlabel("tokens consumed  (billions)")
 ax.set_ylabel("validation loss  (lower is better)")
-ax.set_title("x-axis is TOKENS, not iterations — 32K sees 4× tokens/iter, so its 3 evals reach further right",
+ax.set_title("x-axis is TOKENS, not iterations — 32K sees 4× tokens/iter, so its evals reach further right",
              fontsize=10, color=TEXT2, loc="left", pad=6)
 
 fig.text(0.5, 0.012,
