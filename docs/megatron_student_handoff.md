@@ -1,6 +1,6 @@
 # Megatron/Nemotron Training — Learnings & Student Handoff
 
-**Living document — last updated: 2026-12-17.** Captures LR choices, optimizer
+**Living document — last updated: 2026-12-18.** Captures LR choices, optimizer
 results, memory/fit findings, which configs are pipecleaned, and the recommended
 order for students to run on 8×H100 (80 GB). Updated as new results arrive; see
 the Changelog at the bottom.
@@ -139,6 +139,15 @@ already matched Arm A@1000 (5.758). Both decisively beat v3 adam at matched toke
 `runs/oneepoch_moe32k_muon`, eval/save every 500, most_recent_k 3 + keep_best
 sidecar. Targets the old best (ppl 204 / val 5.317).
 
+**Status (2026-12-18 ~05:13 UTC):** healthy at iter ~520/9766, step time stable
+~57 s/iter, 0 NaN/OOM, grad norms ~0.2. First eval **val@500 = 6.305 (ppl 547)** —
+higher than the probes at iter 500 (Arm A 6.231 / Arm B 6.122) only because the
+deliverable uses a longer warmup (1000 iters vs the probes' 300), so it's still
+mid-warmup at iter 500 (LR 3e-4 of the 6e-4 peak); it accelerates past iter 1000.
+ETA full epoch ~Dec 24. Monitored by a session cron (30-min settling cadence,
+stepping down to 2 h once stable; refreshes the graph each new eval, auto-restarts
+from last checkpoint on failure).
+
 ![Validation loss vs. tokens consumed](../analysis/probe_curves/probe_curves_tokens.png)
 
 *Figure: val loss vs. **tokens** (not iterations) for the four 8K probe arms, the
@@ -247,6 +256,10 @@ For each: muon is the default; if a muon multi-GPU path errors, switch
 - Resume the paused gpt_moe 32K v3 (adam) or restart 32K with muon — TBD.
 
 ## Changelog
+- **2026-12-18 (week run first eval):** 32K muon deliverable healthy at iter ~520,
+  ~57 s/iter, 0 NaN. First eval val@500 = 6.305 (ppl 547) — higher than probes @500
+  due to the longer 1000-iter warmup (still ramping LR); accelerates after iter 1000.
+  Graph updated with the week-run series; ETA full epoch ~Dec 24.
 - **2026-12-17 (WEEK RUN LAUNCHED):** 32K muon LR probes done — 6e-4 (Arm B) beat 3e-4
   (Arm A) at all 4 evals (val@1000 5.649/ppl 284 vs 5.758/ppl 317), clean. Chosen LR=6e-4.
   One-epoch 32K deliverable launched ~20:28 UTC (`gpt_moe_oneepoch32k_muon_6e4.yaml`,
