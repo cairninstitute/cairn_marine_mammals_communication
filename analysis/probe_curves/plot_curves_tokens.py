@@ -2,6 +2,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from pathlib import Path
+import math
 
 D = Path(__file__).parent
 # color = architecture, linestyle = optimizer; aqua = the 32K from-scratch run
@@ -38,12 +39,12 @@ plt.rcParams.update({"font.size": 11, "font.family": "DejaVu Sans",
                      "axes.labelcolor": TEXT, "xtick.color": TEXT2, "ytick.color": TEXT2})
 
 fig, ax = plt.subplots(figsize=(10.5, 6.6))
-fig.suptitle("Validation loss vs. tokens consumed — 8K probes + 32K from-scratch run",
+fig.suptitle("Validation perplexity vs. tokens consumed — 8K probes + 32K from-scratch run",
              fontsize=15, fontweight="bold", x=0.5, y=0.97)
 
 # old-best reference
 ax.axhline(BEST, color=TEXT2, lw=1.3, dashes=(2, 2), zorder=1)
-ax.annotate(f"old best-ever model — val {BEST:.3f} (ppl ~204)",
+ax.annotate(f"old best-ever model — ppl ~204 (val {BEST:.3f})",
             xy=(0.015, BEST), xycoords=("axes fraction", "data"),
             xytext=(0, 5), textcoords="offset points", va="bottom", ha="left",
             color=TEXT2, fontsize=9, fontstyle="italic")
@@ -66,9 +67,15 @@ for s in ("top", "right"): ax.spines[s].set_visible(False)
 # auto-extend right as the week run consumes more tokens (full epoch ≈ 10.24B);
 # label needs ~1.6B of headroom on the far-right week-run endpoint
 ax.set_xlim(0, max(1.85, max_x * 1.05 + 1.6))
-ax.set_ylim(min(5.2, min_y - 0.08), 6.7)   # drops as the week run sets new lows; warmup (~9) clips off-top
+ylo, yhi = min(5.2, min_y - 0.08), 6.7   # y stays in loss-space (= log-ppl); drops as week run sets new lows
+ax.set_ylim(ylo, yhi)
+# relabel ticks as perplexity (ppl = e^loss); keeps the near-linear curve shape, shows ppl on the axis
+ppl_ticks = [200, 225, 250, 275, 300, 350, 400, 500, 600, 700, 800]
+pos = [math.log(p) for p in ppl_ticks if ylo <= math.log(p) <= yhi]
+lab = [f"{p}" for p in ppl_ticks if ylo <= math.log(p) <= yhi]
+ax.set_yticks(pos); ax.set_yticklabels(lab)
 ax.set_xlabel("tokens consumed  (billions)")
-ax.set_ylabel("validation loss  (lower is better)")
+ax.set_ylabel("validation perplexity  (lower is better)")
 ax.set_title("x-axis is TOKENS, not iterations — 32K sees 4× tokens/iter, so its evals reach further right",
              fontsize=10, color=TEXT2, loc="left", pad=6)
 
