@@ -48,10 +48,12 @@ ax.annotate(f"old best-ever model — val {BEST:.3f} (ppl ~204)",
             xytext=(0, 5), textcoords="offset points", va="bottom", ha="left",
             color=TEXT2, fontsize=9, fontstyle="italic")
 
+max_x, min_y = 0.0, BEST
 for arm, label, c, dash, tpi, (ox, oy), lw in ARMS:
     val = load_val(arm)
     if not val: continue
     x = [it * tpi / 1e9 for it, _ in val]; y = [v for _, v in val]
+    max_x = max(max_x, max(x)); min_y = min(min_y, min(y))
     lk = dict(color=c, lw=lw, alpha=0.95, marker="o", ms=7, mec="white", mew=1.1)
     if dash: lk["dashes"] = dash
     ax.plot(x, y, zorder=4, **lk)
@@ -61,8 +63,10 @@ for arm, label, c, dash, tpi, (ox, oy), lw in ARMS:
 
 ax.grid(True, color=GRID, lw=0.8, alpha=0.7); ax.set_axisbelow(True)
 for s in ("top", "right"): ax.spines[s].set_visible(False)
-ax.set_xlim(0, 1.85)
-ax.set_ylim(5.2, 6.7)   # focus on the useful band; Arm A's random-init warmup (~9) clips off-top
+# auto-extend right as the week run consumes more tokens (full epoch ≈ 10.24B);
+# label needs ~1.6B of headroom on the far-right week-run endpoint
+ax.set_xlim(0, max(1.85, max_x * 1.05 + 1.6))
+ax.set_ylim(min(5.2, min_y - 0.08), 6.7)   # drops as the week run sets new lows; warmup (~9) clips off-top
 ax.set_xlabel("tokens consumed  (billions)")
 ax.set_ylabel("validation loss  (lower is better)")
 ax.set_title("x-axis is TOKENS, not iterations — 32K sees 4× tokens/iter, so its evals reach further right",
