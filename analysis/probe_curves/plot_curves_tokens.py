@@ -22,10 +22,15 @@ ARMS = [
     ("gpt_moe_muon_32k",   "gpt_moe · muon · 32K (3e-4 probe)", AQUA,  (5, 3), TOK_32K, (6, 11), 2),
     ("gpt_moe_muon_32k_6e4","gpt_moe · muon · 32K (6e-4 probe)", TEAL2, (1, 1), TOK_32K, (6, -11), 2),
     ("oneepoch_moe32k_muon","32K muon week run (6e-4)",  TEAL2,  None,   TOK_32K, (6, 0),  3),
+    # 8K hybrid one-epoch warmstart (continues the nemotron_h·muon probe past iter 3000;
+    # tsv iters carry a +3000 offset so it plots as a continuation on the token axis).
+    ("oneepoch_hybrid_muon_8k","8K hybrid one-epoch (muon)", ORANGE, None, TOK_8K, (6, 0), 3),
 ]
 
 def load_val(arm):
-    rows = [l.split("\t") for l in (D/f"{arm}_val.tsv").read_text().splitlines() if l.strip()]
+    p = D/f"{arm}_val.tsv"
+    if not p.exists(): return []
+    rows = [l.split("\t") for l in p.read_text().splitlines() if l.strip()]
     return [(float(r[0]), float(r[1])) for r in rows]
 
 def load_train(arm):
