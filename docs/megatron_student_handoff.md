@@ -1,6 +1,6 @@
 # Megatron/Nemotron Training — Learnings & Student Handoff
 
-**Living document — last updated: 2026-12-18.** Captures LR choices, optimizer
+**Living document — last updated: 2026-12-24.** Captures LR choices, optimizer
 results, memory/fit findings, which configs are pipecleaned, and the recommended
 order for students to run on 8×H100 (80 GB). Updated as new results arrive; see
 the Changelog at the bottom.
@@ -172,7 +172,7 @@ gpt_moe run at iter ~36k (well into training). Current standings:
 | gpt_moe-muon | 8K | **235** | +31 | after only 3000 iters |
 | **hybrid-muon** | 8K | **203** | **−1** | **complete (3000 iters)** — first run to cross 204, at 8K ‡ |
 | gpt_moe-muon-6e4 | 32K | 284 | +80 | after only **1000** iters (probe B); week run from here |
-| **32K muon week run** | 32K | *in flight* | — | **6e-4, one epoch (9766 iters) — the deliverable targeting 204** |
+| **32K muon week run** | 32K | **185** | **−19** | ✅ **COMPLETE** — 6e-4, one epoch (9766 iters); final val@9766 5.2205, best periodic ckpt iter_9000 (186.2) |
 | v3 gpt_moe (paused) | 32K | 457 | +253 | only iter 1500, mid-descent |
 
 **hybrid-muon crossed 204** (ppl 203 at iter 3000) — the first model to do so, and at
@@ -256,6 +256,15 @@ For each: muon is the default; if a muon multi-GPU path errors, switch
 - Resume the paused gpt_moe 32K v3 (adam) or restart 32K with muon — TBD.
 
 ## Changelog
+- **2026-12-24 (32K DELIVERABLE COMPLETE → 8K hybrid auto-launched):** `runs/oneepoch_moe32k_muon`
+  finished iter 9766/9766. **Final val@9766 = 5.2205 (ppl 185.0)** on the full validation
+  set — also the best eval; best periodic checkpoint `iter_0009000` (ppl 186.2, kept in
+  `best/`). **~19 ppl under the old best (204)** — a decisive, clean win (0 NaN throughout;
+  grad norm fell to ~0.05). Trajectory: steady descent with a brief plateau ~iter 7000–7500
+  then a final-anneal dip; landed at the low end of the 180–186 projection. On completion the
+  lifecycle monitor freed the GPU and auto-launched the queued **8K hybrid one-epoch run**
+  (`nemotron_h_small_muon_oneepoch8k.yaml` → `runs/oneepoch_hybrid_muon_8k`, warmstart from
+  `probe8k_nemotron_h_muon/iter_3000`, lr 1.6e-3, 36,444 iters ≈ 4.9 days, eval/save@2000).
 - **2026-12-18 (week run first eval):** 32K muon deliverable healthy at iter ~520,
   ~57 s/iter, 0 NaN. First eval val@500 = 6.305 (ppl 547) — higher than probes @500
   due to the longer 1000-iter warmup (still ramping LR); accelerates after iter 1000.
