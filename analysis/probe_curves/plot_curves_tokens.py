@@ -8,6 +8,7 @@ D = Path(__file__).parent
 # color = architecture, linestyle = optimizer; aqua = the 32K from-scratch run
 BLUE, ORANGE, AQUA = "#257de0", "#f47230", "#00b894"
 TEAL2 = "#0a7f6b"  # darker teal = the 6e-4 muon family (probe + week deliverable)
+WARMRED = "#c9302c"  # warm red = hybrid warmstart continuation (distinct from probe orange)
 TEXT, TEXT2, GRID = "#191919", "#666666", "#d9d9d9"
 TOK_8K, TOK_32K = 262144, 1048576  # tokens/iter at gbs=32
 BEST = 5.317  # old best-ever model (ppl ~204)
@@ -24,7 +25,7 @@ ARMS = [
     ("oneepoch_moe32k_muon","32K muon week run (6e-4)",  TEAL2,  None,   TOK_32K, (6, 0),  3),
     # 8K hybrid one-epoch warmstart (continues the nemotron_h·muon probe past iter 3000;
     # tsv iters carry a +3000 offset so it plots as a continuation on the token axis).
-    ("oneepoch_hybrid_muon_8k","8K hybrid one-epoch (muon)", ORANGE, None, TOK_8K, (6, 0), 3),
+    ("oneepoch_hybrid_muon_8k","8K hybrid one-epoch (muon)", WARMRED, None, TOK_8K, (6, 0), 3),
 ]
 
 def load_val(arm):
@@ -50,8 +51,8 @@ fig.suptitle("Validation perplexity vs. tokens consumed — 8K probes + 32K from
 # old-best reference
 ax.axhline(BEST, color=TEXT2, lw=1.3, dashes=(2, 2), zorder=1)
 ax.annotate(f"old best-ever model — ppl ~204 (val {BEST:.3f})",
-            xy=(0.015, BEST), xycoords=("axes fraction", "data"),
-            xytext=(0, 5), textcoords="offset points", va="bottom", ha="left",
+            xy=(0.985, BEST), xycoords=("axes fraction", "data"),
+            xytext=(0, 5), textcoords="offset points", va="bottom", ha="right",
             color=TEXT2, fontsize=9, fontstyle="italic")
 
 max_x, min_y = 0.0, BEST
