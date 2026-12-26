@@ -1,0 +1,24 @@
+# Nemotron-H (hybrid Mamba+attn+MoE) — MAX on a single 8×H100 (80GB) node @ 32K, fp8.
+# Uses the full Nano preset (no shrink) = the max hybrid size. world_size =
+# TP2 × PP1 × CP1 × DP4 = 8; EP4 shards the 128 experts (EP4 divides DP4).
+# Hybrid + full recompute requires the full-iteration CUDA graph (set below); the
+# SM12x RHT bug does NOT apply to H100. ESTIMATED to fit — unvalidated; if OOM,
+# raise EP/TP or drop recompute. Submit:
+#   sbatch --nodes=1 --gres=gpu:8 scripts/launch_slurm.sh configs/megatron/nemotron_h_nano_H100_1node_max.yaml
+backbone: nemotron_h_nano
+scale: large
+model:
+  recipe: nemotron_3_nano_pretrain_config
+  vocab_size: 9219
+  seq_length: 32768
+  moe_token_dispatcher_type: alltoall
+  recompute_granularity: full
+  recompute_method: uniform
+  recompute_num_layers: 1
+  cuda_graph_impl: full_iteration
+  cuda_graph_modules: []
+parallelism: {tensor_model_parallel_size: 2, pipeline_model_parallel_size: 1, context_parallel_size: 1, expert_model_parallel_size: 4}
+precision: {mode: fp8}
+training: {train_iters: 50000, micro_batch_size: 1, global_batch_size: 16, lr: 2.0e-4, min_lr: 2.0e-5, warmup_iters: 1000, log_interval: 50, save_interval: 2000, eval_interval: 4000, use_distributed_optimizer: true}
+data: {data_path: data/megatron/humpback_full, split: "99,1,0", dataloader_type: single}
+output: {dir: runs/nemotron_h_nano_H100_1node_max}

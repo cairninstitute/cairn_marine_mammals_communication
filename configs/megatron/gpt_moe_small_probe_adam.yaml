@@ -1,0 +1,44 @@
+# 8K convergence probe — GPT-MoE small, Adam. 3000-iter testbed arm.
+# Same corpus (humpback_full) as the 32K v3 run, short schedule to read slope.
+backbone: gpt_moe
+scale: small
+
+model:
+  vocab_size: 9219
+  seq_length: 8192
+  num_layers: 12
+  hidden_size: 768
+  num_attention_heads: 12
+  ffn_hidden_size: 3072
+  num_moe_experts: 8
+  moe_router_topk: 2
+  moe_ffn_hidden_size: 768
+  moe_aux_loss_coeff: 1.0e-2
+
+parallelism:
+  tensor_model_parallel_size: 1
+  pipeline_model_parallel_size: 1
+  context_parallel_size: 1
+  expert_model_parallel_size: 1
+
+precision:
+  mode: bf16
+
+training:
+  train_iters: 3000
+  micro_batch_size: 1
+  global_batch_size: 32
+  lr: 3.0e-4
+  min_lr: 3.0e-5
+  warmup_iters: 300
+  save_interval: 500
+  eval_interval: 500
+  most_recent_k: 3
+  optimizer: adam
+
+data:
+  data_path: data/megatron/humpback_full
+  split: "99,1,0"
+
+output:
+  dir: runs/probe8k_gpt_moe_adam

@@ -1,0 +1,23 @@
+# Dense decoder — MAX size for a single 8×H100 (80GB) node @ 32K, fp8.
+# world_size = TP8 × PP1 × CP1 × DP1 = 8. TP8 shards all weights/opt across the
+# node; full activation recompute keeps 32K activations in budget.
+# ~6.5B params (32L × 4096, ffn 14336). ESTIMATED to fit 8×80GB — unvalidated;
+# if OOM, lower num_layers/hidden or add pipeline parallelism. Submit:
+#   sbatch --nodes=1 --gres=gpu:8 scripts/launch_slurm.sh configs/megatron/nemotron_dense_H100_1node_max.yaml
+backbone: nemotron_dense
+scale: large
+model:
+  vocab_size: 9219
+  seq_length: 32768
+  num_layers: 32
+  hidden_size: 4096          # /TP8 = 512
+  num_attention_heads: 32    # /TP8 = 4 heads/rank
+  ffn_hidden_size: 14336     # /TP8 = 1792
+  recompute_granularity: full
+  recompute_method: uniform
+  recompute_num_layers: 1
+parallelism: {tensor_model_parallel_size: 8, pipeline_model_parallel_size: 1, context_parallel_size: 1, expert_model_parallel_size: 1}
+precision: {mode: fp8}
+training: {train_iters: 50000, micro_batch_size: 1, global_batch_size: 8, lr: 2.0e-4, min_lr: 2.0e-5, warmup_iters: 1000, log_interval: 50, save_interval: 2000, eval_interval: 4000, use_distributed_optimizer: true}
+data: {data_path: data/megatron/humpback_full, split: "99,1,0", dataloader_type: single}
+output: {dir: runs/nemotron_dense_H100_1node_max}

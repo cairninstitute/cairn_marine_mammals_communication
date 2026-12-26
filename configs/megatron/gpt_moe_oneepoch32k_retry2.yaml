@@ -1,0 +1,59 @@
+# Retry #2 — warmstart from the healthy iter_24000 checkpoint (val 5.404) with a
+# lower-gradient-noise regime. BOTH prior runs (unregularized and regularized
+# router) diverged to ~6.5 val once train loss destabilized, so the router was
+# NOT the root cause; the prime suspect is the pathologically small gbs=4 + lr
+# 3e-4 (noisy, high-LR). This run attacks that: gbs 32 (8x less gradient noise,
+# same VRAM since micro_batch stays 1) and lr trimmed to 2e-4.
+#
+# resume.finetune loads WEIGHTS ONLY from iter_24000 (fresh optimizer + fresh
+# cosine schedule, iteration reset to 0) so the new lr/gbs actually take effect
+# and the pre-divergence optimizer momentum is not inherited. train_iters is the
+# token-remainder of a one-epoch budget after iter_24000 (~7.09B tok / gbs32 ~=
+# 6766; rounded to 6800). Frequent eval/save (500) to catch re-divergence early.
+#
+# Launch (detached in nemo26), + best-keeper alongside:
+#   docker exec nemo26 mkdir -p /work/runs/oneepoch_moe32k_retry2
+#   docker exec -d nemo26 bash -lc 'cd /work && \
+#     PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+#     torchrun --nproc_per_node=1 scripts/train_megatron.py \
+#     configs/megatron/gpt_moe_oneepoch32k_retry2.yaml \
+#     > runs/oneepoch_moe32k_retry2/train.log 2>&1'
+#   docker exec -d nemo26 bash -lc 'cd /work && \
+#     python scripts/megatron_keep_best.py runs/oneepoch_moe32k_retry2 \
+#     > runs/oneepoch_moe32k_retry2/keep_best.log 2>&1'
+backbone: gpt_moe
+scale: small
+model:
+  vocab_size: 9219
+  seq_length: 32768
+  num_layers: 12
+  hidden_size: 768
+  num_attention_heads: 12
+  ffn_hidden_size: 3072
+  num_moe_experts: 8
+  moe_router_topk: 2
+  moe_ffn_hidden_size: 768
+  moe_aux_loss_coeff: 1.0e-2
+  recompute_granularity: full
+  recompute_method: uniform
+  recompute_num_layers: 1
+parallelism: {tensor_model_parallel_size: 1, pipeline_model_parallel_size: 1, context_parallel_size: 1, expert_model_parallel_size: 1}
+precision: {mode: bf16}
+training:
+  train_iters: 6800            # token-remainder of 1 epoch from iter_24000 at gbs 32
+  micro_batch_size: 1
+  global_batch_size: 32        # 8x the failed runs -> ~8x less gradient noise (same VRAM)
+  lr: 2.0e-4                   # trimmed from 3e-4
+  min_lr: 2.0e-5
+  warmup_iters: 300            # fresh warmup after warmstart
+  weight_decay: 0.1
+  log_interval: 25
+  use_distributed_optimizer: false
+  save_interval: 500
+  eval_interval: 500
+  most_recent_k: 3
+resume:
+  finetune: true               # load weights only; fresh optimizer/schedule, iter=0
+  pretrained_checkpoint: runs/_warmstart_iter24000
+data: {data_path: data/megatron/humpback_full, split: "99,1,0", dataloader_type: single}
+output: {dir: runs/oneepoch_moe32k_retry2}

@@ -1,0 +1,61 @@
+# 32K MUON LR-STRETCH probe (Probe B) — gpt_moe, muon, lr 6e-4.
+#
+# Purpose: the informative half of the LR mini-sweep. We have ZERO muon LR data
+# at 32K; 3e-4 (Probe A) is proven-okay but maybe not optimal. Muon is usually
+# more LR-tolerant than adam and often converges faster hotter, so 6e-4 is the
+# worth-testing stretch before committing a week.
+#
+# DECISION RULE (compare against Probe A at matched iters):
+#   - 6e-4 descends clearly faster AND grad norm stays stable (no spikes)  -> launch the week at 6e-4
+#   - 6e-4 shows ANY grad-norm spiking / instability                       -> keep the proven 3e-4
+# Bar for switching off 3e-4 is "clearly better AND clean" (gbs=4 diverged twice;
+# be conservative on a 7-day unattended run).
+#
+# Same warmup 300 as Probe A so the two arms are directly comparable. If 6e-4 is
+# chosen for the real run, bump its warmup to ~500 there.
+#
+# Launch (detached in nemo26) + keeper:
+#   docker exec nemo26 mkdir -p /work/runs/probe32k_muon_6e4
+#   docker exec -d nemo26 bash -lc 'cd /work && \
+#     PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+#     torchrun --nproc_per_node=1 scripts/train_megatron.py \
+#     configs/megatron/gpt_moe_probe32k_muon_6e4.yaml \
+#     > runs/probe32k_muon_6e4/train.log 2>&1'
+#   docker exec -d nemo26 bash -lc 'cd /work && \
+#     python scripts/megatron_keep_best.py runs/probe32k_muon_6e4 \
+#     > runs/probe32k_muon_6e4/keep_best.log 2>&1'
+backbone: gpt_moe
+scale: small
+model:
+  vocab_size: 9219
+  seq_length: 32768
+  num_layers: 12
+  hidden_size: 768
+  num_attention_heads: 12
+  ffn_hidden_size: 3072
+  num_moe_experts: 8
+  moe_router_topk: 2
+  moe_ffn_hidden_size: 768
+  moe_aux_loss_coeff: 1.0e-2
+  recompute_granularity: full
+  recompute_method: uniform
+  recompute_num_layers: 1
+parallelism: {tensor_model_parallel_size: 1, pipeline_model_parallel_size: 1, context_parallel_size: 1, expert_model_parallel_size: 1}
+precision: {mode: bf16}
+training:
+  train_iters: 1000
+  micro_batch_size: 1
+  global_batch_size: 32
+  lr: 6.0e-4
+  min_lr: 6.0e-5
+  warmup_iters: 300
+  weight_decay: 0.1
+  log_interval: 25
+  optimizer: muon
+  muon_momentum: 0.95
+  use_distributed_optimizer: false
+  save_interval: 500
+  eval_interval: 250
+  most_recent_k: 3
+data: {data_path: data/megatron/humpback_full, split: "99,1,0", dataloader_type: single}
+output: {dir: runs/probe32k_muon_6e4}
