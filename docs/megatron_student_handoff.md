@@ -256,6 +256,22 @@ For each: muon is the default; if a muon multi-GPU path errors, switch
 - Resume the paused gpt_moe 32K v3 (adam) or restart 32K with muon — TBD.
 
 ## Changelog
+- **2026-12-29 (PERPLEXITY ≠ GENERATION QUALITY — 32K gpt_moe beats 169.5 hybrid as a generator):**
+  Head-to-head using identical config-C sampling (temp 1.1, top-p 0.97, rep-penalty 1.4, window 135;
+  2s prompt → 8s free-run) on multi-call docs 666/1665/3589. Compared the **8K hybrid** (nemotron_h,
+  best held-out ppl **169.5**, `runs/oneepoch_hybrid_muon_8k/best/iter_0036000`) against the **32K
+  gpt_moe** (ppl ~186, `runs/oneepoch_moe32k_muon`). BOTH now generate genuine discrete multi-call
+  structure, and bigram diversity is a wash (hybrid ~0.995, gpt_moe ~0.994). But the SPECTROGRAM shows a
+  consistent back-half gap: the hybrid produces crisp calls in the first ~4s then **accumulates a
+  persistent low-frequency band (~0–500 Hz) and gets mushier from ~5s on** (a mild return of the
+  steady-tone attractor), while the 32K gpt_moe holds discrete call/gap structure cleanly across the full
+  8s. **So the better teacher-forcing perplexity (169.5) did NOT yield the better generator** — the 32K
+  gpt_moe does, plausibly because its 4× longer context keeps it anchored to multi-call structure during
+  long free-running generation. TAKEAWAY: for actual whale-audio synthesis prefer the 32K gpt_moe despite
+  its worse ppl; use held-out ppl for ranking training, not for ranking generation quality. WAVs +
+  spectrograms: hybrid in `analysis/sweep_C_hybrid/`, gpt_moe in `analysis/sweep_C_combo/` (doc 666).
+  (Not yet quantified beyond eyeball — a 0–500 Hz energy-vs-time curve or an 8s call-count would make it
+  rigorous.)
 - **2026-12-29 (MULTI-CALL GENERATION WORKS — it's a SAMPLING choice):** Tested whether the best 32K
   gpt_moe checkpoint reproduces the data's multi-call structure (real clips have ~8-9 discrete
   harmonic-stack calls separated by quiet gaps over ~10s). With the DEFAULT conservative sampling
