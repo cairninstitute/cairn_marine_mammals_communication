@@ -256,6 +256,18 @@ For each: muon is the default; if a muon multi-GPU path errors, switch
 - Resume the paused gpt_moe 32K v3 (adam) or restart 32K with muon — TBD.
 
 ## Changelog
+- **2026-12-29 (8K HYBRID ONE-EPOCH COMPLETE — NEW ALL-TIME BEST):** `runs/oneepoch_hybrid_muon_8k`
+  finished iter 36444/36444 (one epoch, ~9.55B train tokens, 0 NaN throughout). **Final full-val@36444
+  = 5.1480 (ppl 172.1)**; best periodic checkpoint `iter_0036000` = **val 5.1338 (ppl 169.5)**, kept in
+  `best/`. **New all-time best — ~35 ppl under the old best (204), and 16 ppl under the 32K muon
+  deliverable (185).** The nemotron_h hybrid (Mamba2 + attention + MoE) warmstart from
+  `probe8k_nemotron_h_muon/iter_3000` (ppl 203) descended steadily: 216→206→201→195→192→186→
+  (noise 190)→185→184→180→(noise 182)→178→177→177→173→(noise 176)→174→**169**. Eval noise ±2-3 ppl
+  throughout; best-so-far envelope clean. CPU inference/analysis (`scripts/generate_nemotron_h_cpu.py`)
+  shows the SSM layers give far better token-level diversity than the pure-attention gpt_moe (bigram
+  diversity ~0.86 vs ~0.50), though both still produce steady-state ("horizontal-band") spectrograms
+  rather than discrete call events — a capacity limit, not architecture/sampling. GPU now free; queue:
+  gpt_moe 8K one-epoch twin; 3e-4 hybrid probe re-run.
 - **2026-12-24 (32K DELIVERABLE COMPLETE → 8K hybrid auto-launched):** `runs/oneepoch_moe32k_muon`
   finished iter 9766/9766. **Final val@9766 = 5.2205 (ppl 185.0)** on the full validation
   set — also the best eval; best periodic checkpoint `iter_0009000` (ppl 186.2, kept in
