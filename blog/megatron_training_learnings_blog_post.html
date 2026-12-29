@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Engineering write-up of training autoregressive whale-song models with Megatron: Muon vs. Adam, MoE transformer vs. Mamba hybrid, 8K vs. 32K context, and why the best-perplexity model was not the best audio generator.">
+    <meta name="keywords" content="deep learning, megatron, mixture of experts, mamba, state space model, muon optimizer, audio generation, whale communication, perplexity, exposure bias">
+    <meta name="author" content="CAIRN Institute">
+    <title>Training Whale-Song Models with Megatron: Optimizers, Architectures, and What Actually Generates Audio</title>
+    <style>
+        :root {
+            --primary: #1a3a52;
+            --secondary: #2b5a8c;
+            --accent: #4a90e2;
+            --light-bg: #f5f7fa;
+            --border: #d0d8e0;
+            --text: #2c3e50;
+            --code-bg: #2b3e50;
+            --cairn-blue: #2b5a8c;
+            --cairn-gray: #5a6c7d;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            line-height: 1.8;
+            color: var(--text);
+            background-color: #fff;
+        }
+
+        .container {
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 40px 20px;
+        }
+
+        header {
+            border-bottom: 2px solid var(--secondary);
+            padding-bottom: 30px;
+            margin-bottom: 40px;
+            background-color: #ffffff;
+        }
+
+        header::before {
+            content: "CAIRN INSTITUTE";
+            display: block;
+            font-size: 0.85em;
+            font-weight: 600;
+            letter-spacing: 1.2px;
+            color: var(--cairn-blue);
+            margin-bottom: 12px;
+        }
+
+        h1 {
+            font-size: 2.5em;
+            margin-bottom: 20px;
+            color: var(--primary);
+        }
+
+        .meta {
+            display: flex;
+            gap: 20px;
+            flex-wrap: wrap;
+            margin-top: 15px;
+            font-size: 0.95em;
+            color: #7f8c8d;
+        }
+
+        .meta-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .tag {
+            background-color: var(--light-bg);
+            color: var(--secondary);
+            padding: 4px 10px;
+            border-radius: 4px;
+            font-size: 0.9em;
+        }
+
+        h2 {
+            font-size: 1.8em;
+            margin-top: 50px;
+            margin-bottom: 20px;
+            color: var(--cairn-blue);
+            border-left: 3px solid var(--accent);
+            padding-left: 15px;
+            font-weight: 600;
+        }
+
+        h3 {
+            font-size: 1.3em;
+            margin-top: 30px;
+            margin-bottom: 15px;
+            color: #34495e;
+        }
+
+        p {
+            margin-bottom: 15px;
+            text-align: justify;
+        }
+
+        strong {
+            color: var(--primary);
+            font-weight: 600;
+        }
+
+        ul, ol {
+            margin-left: 25px;
+            margin-bottom: 15px;
+        }
+
+        li {
+            margin-bottom: 8px;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 20px 0;
+            background-color: #fff;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+
+        th {
+            background-color: var(--secondary);
+            color: white;
+            padding: 12px;
+            text-align: left;
+            font-weight: 600;
+        }
+
+        td {
+            padding: 12px;
+            border-bottom: 1px solid var(--border);
+        }
+
+        tr:last-child td {
+            border-bottom: none;
+        }
+
+        tr:nth-child(even) {
+            background-color: var(--light-bg);
+        }
+
+        .callout {
+            padding: 15px 20px;
+            border-left: 4px solid;
+            border-radius: 4px;
+            margin: 20px 0;
+            background-color: #f8f9fa;
+        }
+
+        .callout.insight {
+            border-left-color: var(--secondary);
+            background-color: #eef4fa;
+        }
+
+        .callout.focus {
+            border-left-color: var(--accent);
+            background-color: #f0f6ff;
+        }
+
+        .callout.warning {
+            border-left-color: #d9534f;
+            background-color: #fdf8f8;
+        }
+
+        .callout.stats {
+            border-left-color: var(--secondary);
+            background-color: #f5f9fc;
+        }
+
+        .blog-figure {
+            margin: 28px 0;
+            text-align: center;
+        }
+
+        .blog-figure img {
+            max-width: 100%;
+            height: auto;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+            background: white;
+        }
+
+        .blog-figure figcaption {
+            margin-top: 10px;
+            color: #5a6c7d;
+            font-size: 0.95em;
+            line-height: 1.5;
+        }
+
+        .code-block {
+            background-color: var(--code-bg);
+            color: #ecf0f1;
+            padding: 15px;
+            border-radius: 6px;
+            overflow-x: auto;
+            margin: 15px 0;
+            font-family: 'Courier New', monospace;
+            font-size: 0.9em;
+            line-height: 1.4;
+        }
+
+
+        blockquote {
+            border-left: 4px solid var(--secondary);
+            padding-left: 20px;
+            margin-left: 0;
+            margin: 20px 0;
+            font-style: italic;
+            color: #555;
+        }
+
+        footer {
+            border-top: 2px solid var(--border);
+            margin-top: 50px;
+            padding-top: 30px;
+            text-align: center;
+            color: #7f8c8d;
+            font-size: 0.95em;
+        }
+
+        a {
+            color: var(--secondary);
+            text-decoration: none;
+            border-bottom: 1px solid transparent;
+            transition: border-bottom 0.2s;
+        }
+
+        a:hover {
+            border-bottom-color: var(--secondary);
+        }
+
+        .reading-time {
+            color: #95a5a6;
+            font-size: 0.95em;
+        }
+
+        .metric-box {
+            background-color: var(--light-bg);
+            padding: 12px;
+            border-left: 3px solid var(--secondary);
+            margin: 10px 0;
+        }
+
+        @media (max-width: 600px) {
+            h1 { font-size: 1.8em; }
+            h2 { font-size: 1.5em; }
+            .container { padding: 20px 15px; }
+            table { font-size: 0.9em; }
+            th, td { padding: 8px; }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>Training Whale-Song Models with Megatron: Optimizers, Architectures, and What Actually Generates Audio</h1>
+            <div class="meta">
+                <div class="meta-item">
+                    <strong>Author:</strong> CAIRN Institute
+                </div>
+                <div class="meta-item">
+                    <strong>Published:</strong> December 29, 2026
+                </div>
+                <div class="meta-item reading-time">
+                    <strong>Read time:</strong> 14–16 minutes
+                </div>
+            </div>
+            <div style="margin-top: 15px; display: flex; gap: 8px; flex-wrap: wrap;">
+                <span class="tag">#DeepLearning</span>
+                <span class="tag">#Megatron</span>
+                <span class="tag">#MoE</span>
+                <span class="tag">#Mamba</span>
+                <span class="tag">#Muon</span>
+                <span class="tag">#Audio</span>
+                <span class="tag">#MarineBiology</span>
+            </div>
+        </header>
+
+        <main>
+            <section>
+                <h2>Overview</h2>
+                <p>Over the past several weeks we trained a family of autoregressive models on humpback-whale song, represented as discrete <strong>DAC (Descript Audio Codec) tokens</strong> — nine interleaved codebooks, vocabulary 9,219, at roughly 86 timesteps per second of audio. Every run described here was developed and validated on a <strong>single NVIDIA RTX 5070 Ti (16&nbsp;GB, consumer Blackwell / sm_120)</strong> using NVIDIA's Megatron-Bridge stack, with the larger configurations designed to hand off to an 8×H100 cluster.</p>
+                <p>This post is the engineering write-up: what we learned comparing two model families (a pure-attention Mixture-of-Experts transformer and a Mamba/attention hybrid), two optimizers (Adam and Muon), and a range of context lengths and batch sizes — and then, crucially, what happened when we stopped looking at perplexity and actually <em>listened</em> to what the models generate. The punchline up front: the model with the best validation perplexity was <strong>not</strong> the best generator.</p>
+
+                <div class="callout stats">
+                    <strong>The setup at a glance</strong>
+                    <ul style="margin-top: 0.5rem; margin-bottom: 0;">
+                        <li><strong>Data:</strong> ~10.34&nbsp;billion unique DAC tokens of humpback song (9 codebooks, vocab 9,219)</li>
+                        <li><strong>Hardware:</strong> one 16&nbsp;GB RTX 5070 Ti for all development; 8×H100 configs prepared for scale-up</li>
+                        <li><strong>Stack:</strong> Megatron-Bridge 0.7.1 / Megatron-Core 0.20.1 (NeMo 26.10 container)</li>
+                        <li><strong>Architectures:</strong> <code>gpt_moe</code> (attention + MoE) and <code>nemotron_h</code> (Mamba2 + attention + MoE hybrid)</li>
+                        <li><strong>Optimizers:</strong> Adam vs. Muon &nbsp;|&nbsp; <strong>Contexts:</strong> 8K (~10.6&nbsp;s) and 32K (~42&nbsp;s) tokens</li>
+                    </ul>
+                </div>
+            </section>
+
+            <section>
+                <h2>The two architectures</h2>
+                <p>We compared two backbones that represent genuinely different bets about how to model long sequences of audio tokens:</p>
+                <ul>
+                    <li><strong><code>gpt_moe</code></strong> — a conventional decoder-only transformer: full self-attention in every layer, with the feed-forward blocks replaced by a <strong>Mixture-of-Experts</strong> router (8 experts, top-2). Learned position embeddings, tied input/output embeddings. The 32K variant is 12 layers, hidden size 768, ~174&nbsp;M parameters.</li>
+                    <li><strong><code>nemotron_h</code></strong> — a <strong>hybrid</strong>: most layers are Mamba2 state-space (SSM) blocks, with a handful of attention layers interleaved and a shared-expert MoE in the MLP positions. In the shrunk 8K configuration that fit our 16&nbsp;GB card it is 52 layers (23 Mamba, 6 attention, 23 MoE-MLP), hidden size 512, ~192&nbsp;M parameters, with RoPE attention and an untied output layer.</li>
+                </ul>
+                <p>The hybrid's appeal is that state-space layers carry context at <em>linear</em> cost, so in principle it should handle long audio sequences cheaply. The cost is memory and complexity: on a 16&nbsp;GB card the full-size hybrid does not fit at 32K at all — we had to shrink it (experts 8→4, Mamba heads 16→8) and cap it at 8K context. The full-size hybrid at 32K is exactly the configuration we prepared for the H100 cluster.</p>
+            </section>
+
+            <section>
+                <h2>Lesson 1 — Muon beats Adam, decisively, on both architectures</h2>
+                <p>The clearest result of the whole project. At matched learning rate, <strong>Muon</strong> (applied to the 2-D matrix parameters, with Adam retained for scalars and embeddings) converged substantially faster than Adam on <em>both</em> backbones.</p>
+                <p>On the 8K convergence probes (seq 8192, global batch 32, 3000 iterations), the pure-attention MoE told the cleanest story:</p>
+
+                <table>
+                    <thead>
+                        <tr><th>Model · optimizer</th><th>val@500</th><th>@1000</th><th>@1500</th><th>@3000 (final)</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>gpt_moe · adam</td><td>6.540</td><td>6.426</td><td>6.210</td><td>5.870 &nbsp;(ppl&nbsp;354)</td></tr>
+                        <tr><td><strong>gpt_moe · muon</strong></td><td>6.341</td><td>5.820</td><td>5.617</td><td><strong>5.461 &nbsp;(ppl&nbsp;235)</strong></td></tr>
+                    </tbody>
+                </table>
+
+                <p>Same architecture, same learning rate, same token budget — <strong>Muon reached perplexity 235 where Adam managed only 354</strong>, and it widened its lead as training went on. On the hybrid the pattern was similar but with a twist: Muon took a large <em>early</em> lead (val 5.836 vs 6.161 at iter 500), Adam's steeper mid-slope briefly narrowed the gap (0.325 → 0.090 by iter 1000), and then Muon ran on to a clean, <strong>monotonic</strong> finish — perplexity 342→257→234→222→209→<strong>203</strong> over the full probe — with grad norm falling to ~0.08. Extremely stable the whole way.</p>
+
+                <div class="callout insight">
+                    <strong>Takeaway:</strong> Use Muon (<code>optimizer: muon</code>, <code>muon_momentum: 0.95</code>) as the default for these models. Keep Adam only as a fallback for multi-GPU paths where the Muon implementation under tensor/expert parallelism is still unvalidated.
+                </div>
+            </section>
+
+            <section>
+                <h2>Lesson 2 — Global batch size, not the router, was the stability driver</h2>
+                <p>Our most painful stretch was a 32K <code>gpt_moe</code> run that <strong>diverged twice</strong>: training loss climbed and validation perplexity blew up to ~650–700 after a clean descent to ~204. The obvious suspect was the MoE router — an unregularized 8-expert top-2 router can let experts collapse — so we added a load-balancing auxiliary loss (<code>moe_aux_loss_coeff: 1e-2</code>) and relaunched.</p>
+                <p>It diverged again, <em>earlier</em>. That was the key negative result: the router was not the root cause. Both runs collapsed to roughly the same ~6.5 validation loss once the training loss destabilized, with or without the aux loss.</p>
+                <p>The actual culprit was a <strong>pathologically small global batch size of 4</strong> combined with a 3e-4 learning rate — a noisy, high-LR regime that eventually goes unstable. Raising the global batch size to <strong>32</strong> (which costs no extra VRAM, since the micro-batch stays at 1) made the run <strong>rock-solid</strong>: grad norm ~0.3–0.5, zero NaNs or skipped steps, straight through the exact token region where both <code>gbs=4</code> runs had collapsed.</p>
+
+                <div class="callout warning">
+                    <strong>Two gotchas worth repeating:</strong>
+                    <ul style="margin-top: 0.5rem; margin-bottom: 0;">
+                        <li><strong>Use global batch size ≥ 32.</strong> It was the single biggest stability lever, and it's effectively free in memory terms.</li>
+                        <li><strong>The hybrid recipe silently overrode our learning rate.</strong> The <code>nemotron_h</code> backbone ships a recipe preset with its own optimizer and schedule (peak LR ~1.6e-3); our early code returned that container without applying the YAML's <code>lr</code>, so a config asking for <code>2e-4</code> actually trained at <code>1.6e-3</code>. Always verify the <em>logged</em> LR matches your config.</li>
+                    </ul>
+                </div>
+            </section>
+
+            <section>
+                <h2>Lesson 3 — Context length, memory, and what fits on 16&nbsp;GB</h2>
+                <p>DAC packs 9 tokens per audio timestep, so <strong>32,768 tokens ≈ 42&nbsp;s of audio</strong> and <strong>8,192 tokens ≈ 10.6&nbsp;s</strong>. Longer context makes next-token prediction structurally easier (more history), which matters a great deal when interpreting perplexity — more on that below.</p>
+                <p>On the 16&nbsp;GB card:</p>
+                <ul>
+                    <li><strong><code>gpt_moe</code></strong> fits both 8K and 32K. At 32K it needs full activation recompute, <code>use_distributed_optimizer: false</code>, and <code>expandable_segments:True</code>. On an 80&nbsp;GB H100 none of that is required.</li>
+                    <li><strong><code>nemotron_h</code></strong> is memory-hungry: it fits only at 8K <em>after shrinking</em>, and not at 32K at all. The full-size hybrid at 32K fits only on H100, via a full-recompute + full-iteration CUDA-graph path (full recompute on the hybrid <em>requires</em> that CUDA-graph path — it asserts otherwise).</li>
+                </ul>
+                <p>For reference, single-card throughput at global batch 32: <code>gpt_moe</code> 8K ~6.9&nbsp;s/iter (~3.2&nbsp;days/epoch), <code>gpt_moe</code> 32K ~59&nbsp;s/iter (~6.6&nbsp;days/epoch), shrunk hybrid 8K ~11.5&nbsp;s/iter (~5.3&nbsp;days/epoch).</p>
+            </section>
+
+            <section>
+                <h2>Results: the decision probes</h2>
+                <p>Every architecture-and-optimizer decision was made on short <strong>8K convergence probes</strong> — all at the same context, same global batch, so validation perplexity is directly comparable across the four arms. This is the chart behind both decisions:</p>
+
+                <figure class="blog-figure">
+                    <img src="assets/megatron/training_probes_decision.png" alt="Validation perplexity versus iteration for four 8K probe arms: gpt_moe and nemotron_h, each with adam (dashed) and muon (solid). Both muon curves sit below their adam counterparts, and nemotron_h muon is the lowest at around perplexity 203.">
+                    <figcaption>The four 8K convergence probes (seq 8192, global batch 32). Color = architecture, dashed = Adam, solid = Muon. Within each architecture Muon sits clearly below Adam; <code>nemotron_h · muon</code> finishes lowest (~ppl 203). <code>nemotron_h · adam</code> was stopped early (~iter 1300). These probes set the defaults carried forward: Muon, both architectures.</figcaption>
+                </figure>
+
+                <p>Two clean reads: Muon beats Adam within each architecture, and the hybrid edges the pure-attention MoE at this (8K) context. Both signals pointed the same way — carry Muon forward, and keep both architectures in the running.</p>
+
+                <h2>Results: the chosen configs, run to a full epoch</h2>
+                <p>We then ran the chosen Muon configurations to a full epoch. The next figure plots validation perplexity against <strong>tokens consumed</strong> (the token axis is essential — the 32K run sees 4× the tokens per iteration), showing each config from its exploratory probe through its full-epoch continuation:</p>
+
+                <figure class="blog-figure">
+                    <img src="assets/megatron/training_chosen_continuation.png" alt="Validation perplexity versus billions of tokens consumed for the two winning muon configurations: the 32K gpt_moe one-epoch run (teal) and the 8K hybrid one-epoch run (red), each shown with its dotted exploratory probe followed by the solid full-epoch run. Both finish below the old-best reference line at perplexity 204, at 185 and 169.5 respectively.">
+                    <figcaption>The two winning Muon configs, probe (dotted) → full-epoch run (solid), vs. the previous all-time best (dashed grey, ppl ~204). The <strong>32K <code>gpt_moe</code></strong> one-epoch run finishes at ppl <strong>185</strong>; the <strong>8K <code>nemotron_h</code> hybrid</strong> one-epoch run at ppl <strong>169.5</strong>. Both clear the old best. <em>Caveat: perplexity is not strictly comparable across context lengths.</em></figcaption>
+                </figure>
+
+                <p>The headline numbers, measured against our previous all-time best of <strong>perplexity 204</strong> (a well-trained 32K model):</p>
+
+                <table>
+                    <thead>
+                        <tr><th>Run</th><th>Context</th><th>Best ppl</th><th>vs. 204</th><th>Status</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>Previous all-time best</td><td>32K</td><td>204</td><td>—</td><td>reference</td></tr>
+                        <tr><td>gpt_moe · muon</td><td>8K</td><td>235</td><td>+31</td><td>probe (3000 iters only)</td></tr>
+                        <tr><td><strong>32K gpt_moe · muon</strong> (one epoch)</td><td>32K</td><td><strong>185</strong></td><td><strong>−19</strong></td><td>✅ complete</td></tr>
+                        <tr><td><strong>8K hybrid · muon</strong> (one epoch)</td><td>8K</td><td><strong>169.5</strong></td><td><strong>−34.5</strong></td><td>✅ complete — new best ppl</td></tr>
+                    </tbody>
+                </table>
+
+                <p>Two full-length runs cleared the old best. The <strong>32K <code>gpt_moe</code> muon</strong> deliverable finished one full epoch (9,766 iterations, ~10.3&nbsp;B tokens) at validation perplexity <strong>185</strong> — a clean ~19-point win, zero NaNs, grad norm down to ~0.05. Then the <strong>8K <code>nemotron_h</code> hybrid muon</strong> run, warm-started from its probe checkpoint, descended all the way to validation perplexity <strong>169.5</strong> — our lowest ever.</p>
+
+                <div class="callout warning">
+                    <strong>Perplexity is not comparable across context lengths.</strong> The 169.5 hybrid is an 8K (~10&nbsp;s) model; the 185 <code>gpt_moe</code> is a 32K (~42&nbsp;s) model. More context makes next-token prediction easier, so the 8K model enjoys a structural <em>advantage</em> on this metric. That whale tokens are this predictable from ~10&nbsp;s of local context is itself interesting — but it also means the perplexity ranking does not settle which model is the better <em>generator</em>. For that, you have to listen.
+                </div>
+            </section>
+
+            <section>
+                <h2>Generation, part 1 — verifying the models produce real audio</h2>
+                <p>With training done, we ran generation through the <strong>real Megatron model</strong> (built from the training recipe and loaded with Megatron's distributed-checkpoint loader). Teacher-forcing on held-out documents reproduced the training perplexity (~108–264 per document, mean ~170, matching the validation set). Generated audio had bigram diversity 0.97–0.99 — essentially identical to real data's 0.99 — and the per-codebook loss showed the correct DAC residual structure (coarse codebook ~2.3, rising monotonically to the fine residual codebook ~5.7). The models generate genuine whale audio.</p>
+            </section>
+
+            <section>
+                <h2>Generation, part 2 — multi-call structure is a sampling choice</h2>
+                <p>Real humpback clips contain roughly 8–9 discrete calls — stacks of harmonics separated by quiet gaps — over ~10&nbsp;s. With conservative default sampling (temperature 0.85, top-k 80), the real model <strong>collapsed into a steady tone within about a second</strong> of free-running generation, producing zero discrete calls on multi-call documents.</p>
+                <p>This is not a capacity limit — teacher-forcing perplexity stays ~170 — it is classic <strong>exposure-bias drift</strong>. A sustained tone is the most self-predictable continuation, so a greedy-ish sampler slides into that low-entropy attractor and never commits to the high-entropy onset of a new call. The fix is in the sampler, not the model. A sweep converged on:</p>
+
+                <div class="callout focus">
+                    <strong>Recommended generation recipe:</strong> temperature <strong>1.1</strong>, nucleus <strong>top-p 0.97</strong>, repetition penalty <strong>1.4</strong> over a <strong>135-token window</strong>. This fully restores the discrete multi-call structure (bigram diversity 0.99 vs. 0.90 for the collapsed baseline). Prefer nucleus + repetition penalty over low-temperature top-k for anything beyond a second or two of generation.
+                </div>
+            </section>
+
+            <section>
+                <h2>Generation, part 3 — the better perplexity did <em>not</em> win</h2>
+                <p>With a working inference path and a good sampling recipe, we ran the decisive head-to-head: the <strong>169.5-perplexity 8K hybrid</strong> against the <strong>185-perplexity 32K <code>gpt_moe</code></strong>, using identical sampling (the config above), a 2&nbsp;s prompt, and 8&nbsp;s of free-running generation on the densest multi-call clips.</p>
+                <p>Both models now generate real, discrete multi-call structure, and at the token level they are a wash (bigram diversity ~0.995 vs ~0.994). The difference is in the <strong>spectrogram</strong>, and it is consistent.</p>
+
+                <figure class="blog-figure">
+                    <img src="assets/megatron/gen_gptmoe32k_doc666.png" alt="Two stacked spectrograms for document 666: ground truth on top, 32K gpt_moe generation below. Both show a sequence of discrete harmonic-stack calls separated by quiet gaps across the full 10 seconds; the generated panel keeps the calls separated and the gaps open throughout.">
+                    <figcaption><strong>32K <code>gpt_moe</code> (ppl&nbsp;185).</strong> Ground truth (top) vs. generation (bottom) for a dense multi-call clip. The model holds discrete call/gap structure cleanly across the full 8&nbsp;s of generation (dashed line = prompt boundary at 2&nbsp;s).</figcaption>
+                </figure>
+
+                <div class="callout" style="margin-top: 1rem;">
+                    <strong>Listen — 32K <code>gpt_moe</code> (ppl 185):</strong>
+                    <p style="margin: 0.75rem 0 0.4rem 0;">Generated continuation (2&nbsp;s prompt + generation)</p>
+                    <audio controls preload="none" style="width: 100%;">
+                        <source src="assets/megatron/gen_gptmoe32k_doc666.wav" type="audio/wav">
+                        Your browser does not support the audio element.
+                    </audio>
+                    <p style="margin: 0.75rem 0 0.4rem 0;">Ground truth (same clip)</p>
+                    <audio controls preload="none" style="width: 100%;">
+                        <source src="assets/megatron/groundtruth_doc666.wav" type="audio/wav">
+                        Your browser does not support the audio element.
+                    </audio>
+                </div>
+
+                <figure class="blog-figure">
+                    <img src="assets/megatron/gen_hybrid8k_doc666.png" alt="Two stacked spectrograms for document 666: ground truth on top, 8K hybrid generation below. The generated panel shows crisp calls in the first few seconds, then accumulates a persistent low-frequency band and becomes mushier in the second half.">
+                    <figcaption><strong>8K hybrid (ppl&nbsp;169.5)</strong>, same clip. Crisp calls early, but from ~5&nbsp;s on it accumulates a persistent low-frequency band (~0–500&nbsp;Hz) and the structure softens — a mild return of the steady-tone attractor.</figcaption>
+                </figure>
+
+                <div class="callout" style="margin-top: 1rem;">
+                    <strong>Listen — 8K hybrid (ppl 169.5):</strong>
+                    <p style="margin: 0.75rem 0 0.4rem 0;">Generated continuation (2&nbsp;s prompt + generation)</p>
+                    <audio controls preload="none" style="width: 100%;">
+                        <source src="assets/megatron/gen_hybrid8k_doc666.wav" type="audio/wav">
+                        Your browser does not support the audio element.
+                    </audio>
+                </div>
+
+                <p>The pattern repeated across clips: the hybrid's early calls are good, but it drifts toward low-frequency energy in the back half, while the 32K <code>gpt_moe</code> keeps the gaps open and the harmonic stacks separated all the way out. A second hybrid example (below) shows the same back-half softening.</p>
+
+                <figure class="blog-figure">
+                    <img src="assets/megatron/gen_hybrid8k_doc3589.png" alt="Two stacked spectrograms for document 3589: ground truth on top, 8K hybrid generation below, showing good early call bursts and a noisier, lower-frequency second half in the generation.">
+                    <figcaption><strong>8K hybrid (ppl&nbsp;169.5)</strong>, a second clip (doc 3589): good discrete bursts in the first ~4&nbsp;s, softening and low-frequency buildup later.</figcaption>
+                </figure>
+
+                <div class="callout" style="margin-top: 1rem;">
+                    <strong>Listen — 8K hybrid, doc 3589:</strong>
+                    <p style="margin: 0.75rem 0 0.4rem 0;">Generated continuation</p>
+                    <audio controls preload="none" style="width: 100%;">
+                        <source src="assets/megatron/gen_hybrid8k_doc3589.wav" type="audio/wav">
+                        Your browser does not support the audio element.
+                    </audio>
+                    <p style="margin: 0.75rem 0 0.4rem 0;">Ground truth</p>
+                    <audio controls preload="none" style="width: 100%;">
+                        <source src="assets/megatron/groundtruth_doc3589.wav" type="audio/wav">
+                        Your browser does not support the audio element.
+                    </audio>
+                </div>
+
+                <div class="callout insight">
+                    <strong>The key finding:</strong> the model with the <em>better</em> held-out perplexity (the 169.5 hybrid) is the <em>worse</em> generator. The 32K <code>gpt_moe</code> sustains clean multi-call structure that the 8K hybrid partially loses to drift — most plausibly because its 4× longer context keeps it anchored during long free-running generation. <strong>Rank training by held-out perplexity; rank generation by listening and by spectrograms.</strong> They are not the same axis.
+                </div>
+            </section>
+
+            <section>
+                <h2>Next steps</h2>
+                <ul>
+                    <li><strong>Validate the full-size runs on 8×H100.</strong> The highest-value target is the <em>full-size</em> hybrid at 32K — a configuration the 16&nbsp;GB card cannot run at all. Our 8K shrunk hybrid already matched the old best; a full-size 32K hybrid with Muon is the most promising untested model, and it should also close the generation-quality gap with the 32K <code>gpt_moe</code> thanks to the longer context. First step on the cluster is a smoke test (fp8, parallelism, checkpoint resume, logged-LR sanity) before any long run.</li>
+                    <li><strong>Quantify the generation gap.</strong> The head-to-head is still eyeball-and-ear. A 0–500&nbsp;Hz energy-vs-time curve and an automated discrete-call count over the full 8&nbsp;s would make the "the hybrid drifts, the <code>gpt_moe</code> holds" claim rigorous.</li>
+                    <li><strong>Attack exposure bias at the source.</strong> Better sampling papers over the drift; it does not remove it. Two untried directions: a <strong>codebook-delay pattern</strong> (instead of the flat 9-way interleave) to ease the autoregressive burden, and <strong>scheduled-sampling fine-tuning</strong> to expose the model to its own predictions during training.</li>
+                    <li><strong>Apples-to-apples optimizer comparison on the hybrid.</strong> The hybrid probes ran at the recipe's 1.6e-3 LR (the override gotcha). A matched 3e-4 re-run would let us compare Muon vs. Adam on the hybrid on exactly the same footing as the <code>gpt_moe</code> comparison.</li>
+                    <li><strong>A 32K <code>gpt_moe</code> that also wins on perplexity.</strong> Muon's efficiency plus the 32K context advantage should, with a full epoch at the tuned 6e-4 LR, push well under 185 — and it is already our best generator, so it is the natural production candidate.</li>
+                </ul>
+            </section>
+
+            <section>
+                <h2>Summary</h2>
+                <ul>
+                    <li><strong>Muon beats Adam</strong> decisively on both architectures at matched LR (gpt_moe: ppl 235 vs 354).</li>
+                    <li><strong>Global batch size ≥ 32</strong>, not router regularization, was the fix for repeated divergence — and it is free in memory.</li>
+                    <li><strong>Both full-length runs beat the old best</strong> (ppl 204): 32K <code>gpt_moe</code> at 185, 8K hybrid at 169.5.</li>
+                    <li><strong>Multi-call structure is a sampling choice</strong> — temperature 1.1 + top-p 0.97 + repetition penalty 1.4 restores it.</li>
+                    <li><strong>Lower perplexity ≠ better generation.</strong> The 32K <code>gpt_moe</code> is the better generator despite its worse perplexity.</li>
+                </ul>
+                <p><a href="./marine_mammals_training_blog_post.html">Public Release of Trained Neural Audio Models on Whale Communication</a> — earlier release post &nbsp;·&nbsp; <a href="./marine_mammals_data_blog_post.html">Building a Training Dataset from Underwater Whale Recordings</a> — the data pipeline.</p>
+            </section>
+        </main>
+
+        <footer>
+            <p><strong>Questions or Feedback?</strong></p>
+            <p>Contact us at <strong>info@cairninstitute.com</strong> or visit our <a href="https://www.cairninstitute.com/">website</a>.</p>
+            <p style="margin-top: 20px; font-size: 0.9em; color: #95a5a6;">© 2026 CAIRN Institute (Cascades AI Research Institute) | Advancing AI for the Public Good</p>
+        </footer>
+    </div>
+</body>
+</html>
