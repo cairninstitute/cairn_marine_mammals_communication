@@ -256,6 +256,18 @@ For each: muon is the default; if a muon multi-GPU path errors, switch
 - Resume the paused gpt_moe 32K v3 (adam) or restart 32K with muon — TBD.
 
 ## Changelog
+- **2026-12-29 (GENERATION VERIFIED GOOD — earlier "horizontal-band" finding was a RECONSTRUCTION BUG,
+  NOT the model):** Debugged the best checkpoint's generation on GPU with the REAL Megatron model
+  (`scripts/eval_generate_megatron.py`, built via the training recipe + Megatron dist-checkpoint loader).
+  **The model generates genuine whale audio.** Teacher-forcing on held-out docs reproduces training ppl
+  (~108–264 across docs, mean ~170, matching val 172); generated audio matches each clip's character
+  (low-frequency moan, quiet tonal, or steady 1500 Hz tone); generated bigram diversity 0.97–0.99 (≈ real
+  data's 0.99); per-codebook loss shows correct DAC residual structure (coarse cb0 ~2.3 → fine cb8 ~5.7).
+  ⚠️ **The pure-PyTorch CPU reconstruction scripts (`scripts/generate_*_cpu.py`) are BUGGY and DEPRECATED** —
+  they hand-rebuilt Mamba2/RoPE/MoE from scratch and scored real data at ppl ~44,000 (vs the model's true
+  ~170), producing the bogus "steady-state horizontal-band" spectrograms. That was an inference artifact,
+  not a model/capacity/sampling limitation. **Do inference through the real Megatron model, never the CPU
+  reconstruction.** (Retracts the capacity-limit claim in the prior version of this entry.)
 - **2026-12-29 (8K HYBRID ONE-EPOCH COMPLETE — NEW ALL-TIME BEST):** `runs/oneepoch_hybrid_muon_8k`
   finished iter 36444/36444 (one epoch, ~9.55B train tokens, 0 NaN throughout). **Final full-val@36444
   = 5.1480 (ppl 172.1)**; best periodic checkpoint `iter_0036000` = **val 5.1338 (ppl 169.5)**, kept in
@@ -263,11 +275,8 @@ For each: muon is the default; if a muon multi-GPU path errors, switch
   deliverable (185).** The nemotron_h hybrid (Mamba2 + attention + MoE) warmstart from
   `probe8k_nemotron_h_muon/iter_3000` (ppl 203) descended steadily: 216→206→201→195→192→186→
   (noise 190)→185→184→180→(noise 182)→178→177→177→173→(noise 176)→174→**169**. Eval noise ±2-3 ppl
-  throughout; best-so-far envelope clean. CPU inference/analysis (`scripts/generate_nemotron_h_cpu.py`)
-  shows the SSM layers give far better token-level diversity than the pure-attention gpt_moe (bigram
-  diversity ~0.86 vs ~0.50), though both still produce steady-state ("horizontal-band") spectrograms
-  rather than discrete call events — a capacity limit, not architecture/sampling. GPU now free; queue:
-  gpt_moe 8K one-epoch twin; 3e-4 hybrid probe re-run.
+  throughout; best-so-far envelope clean. GPU now free; queue: gpt_moe 8K one-epoch twin; 3e-4 hybrid
+  probe re-run. (NOTE: generation of this checkpoint later VERIFIED GOOD on GPU — see entry above.)
 - **2026-12-24 (32K DELIVERABLE COMPLETE → 8K hybrid auto-launched):** `runs/oneepoch_moe32k_muon`
   finished iter 9766/9766. **Final val@9766 = 5.2205 (ppl 185.0)** on the full validation
   set — also the best eval; best periodic checkpoint `iter_0009000` (ppl 186.2, kept in
