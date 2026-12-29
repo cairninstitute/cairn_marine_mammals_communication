@@ -68,6 +68,14 @@ def build_real_model(config_path: str, checkpoint_dir: str):
     provider = build_config(cfg).model
     provider.bf16 = True
     provider.params_dtype = torch.bfloat16
+    # pretrain() normally derives fields like kv_channels / num_query_groups via
+    # the provider's finalize(); call it here so direct provide() works too.
+    if hasattr(provider, "finalize"):
+        provider.finalize()
+    if getattr(provider, "kv_channels", None) is None:
+        provider.kv_channels = provider.hidden_size // provider.num_attention_heads
+    if getattr(provider, "num_query_groups", None) is None:
+        provider.num_query_groups = provider.num_attention_heads
     # Skip random init — every weight is overwritten from the checkpoint.
     provider.perform_initialization = False
     if getattr(provider, "init_method", None) is None:
