@@ -119,13 +119,28 @@ def cmd_eval(model, ds, args):
 
 
 @torch.no_grad()
-def generate(model, prompt, n_new, temp, topk):
+def generate(model, prompt, n_new, temp, topk, top_p=0.0, rep_penalty=1.0, rep_window=0):
     ids = torch.tensor(prompt, dtype=torch.long, device="cuda").unsqueeze(0)
     for step in range(n_new):
-        logits = forward_logits(model, ids)[:, -1, :] / temp
+        logits = forward_logits(model, ids)[:, -1, :]
+        # repetition penalty over a recent window (discourages steady-tone loops)
+        if rep_penalty != 1.0 and rep_window > 0:
+            recent = ids[0, -rep_window:]
+            uniq = torch.unique(recent)
+            sel = logits[0, uniq]
+            logits[0, uniq] = torch.where(sel > 0, sel / rep_penalty, sel * rep_penalty)
+        logits = logits / temp
         if topk > 0:
-            v, _ = logits.topk(topk)
+            v, _ = logits.topk(min(topk, logits.shape[-1]))
             logits[logits < v[:, -1:]] = float("-inf")
+        if top_p and top_p < 1.0:
+            sorted_logits, sorted_idx = torch.sort(logits, descending=True, dim=-1)
+            cum = torch.cumsum(F.softmax(sorted_logits, dim=-1), dim=-1)
+            remove = cum > top_p
+            remove[..., 1:] = remove[..., :-1].clone()
+            remove[..., 0] = False
+            scatter_remove = remove.scatter(1, sorted_idx, remove)
+            logits[scatter_remove] = float("-inf")
         tok = torch.multinomial(F.softmax(logits, dim=-1), 1)
         ids = torch.cat([ids, tok], dim=1)
         if (step + 1) % 200 == 0:
@@ -161,7 +176,8 @@ def cmd_generate(model, ds, args):
         prompt = doc[:p_tokens]
         gt = doc[:p_tokens + g_tokens]
         print(f"\ndoc {doc_id}: generating {g_tokens} tokens from {p_tokens}-token prompt", flush=True)
-        full = generate(model, prompt, g_tokens, args.temperature, args.top_k)
+        full = generate(model, prompt, g_tokens, args.temperature, args.top_k,
+                        top_p=args.top_p, rep_penalty=args.rep_penalty, rep_window=args.rep_window)
 
         gen_region = full[p_tokens:]
         bg = set(zip(gen_region[:-1].tolist(), gen_region[1:].tolist()))
@@ -197,6 +213,9 @@ def main():
     ap.add_argument("--gen-seconds", type=float, default=2.0)
     ap.add_argument("--temperature", type=float, default=0.85)
     ap.add_argument("--top-k", type=int, default=80)
+    ap.add_argument("--top-p", type=float, default=0.0, help="nucleus sampling (0 disables)")
+    ap.add_argument("--rep-penalty", type=float, default=1.0, help="repetition penalty (1.0 disables)")
+    ap.add_argument("--rep-window", type=int, default=0, help="window of recent tokens for rep penalty")
     ap.add_argument("--out", default="/work/analysis/real_gen")
     args = ap.parse_args()
     args.doc_ids = [int(x) for x in args.doc_indices.split(",")]

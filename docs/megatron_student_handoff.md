@@ -256,6 +256,20 @@ For each: muon is the default; if a muon multi-GPU path errors, switch
 - Resume the paused gpt_moe 32K v3 (adam) or restart 32K with muon — TBD.
 
 ## Changelog
+- **2026-12-29 (MULTI-CALL GENERATION WORKS — it's a SAMPLING choice):** Tested whether the best 32K
+  gpt_moe checkpoint reproduces the data's multi-call structure (real clips have ~8-9 discrete
+  harmonic-stack calls separated by quiet gaps over ~10s). With the DEFAULT conservative sampling
+  (temp 0.85, top-k 80) the real model COLLAPSES into a steady tone within ~1s of free-running
+  generation (0 calls) — a low-entropy autoregressive attractor (classic exposure-bias drift: a
+  sustained tone is the most self-predictable continuation). This is a sampling artifact, NOT a
+  model/capacity limit: teacher-forcing ppl stays ~170, and better sampling fixes it. Sweep on doc 666
+  (8s gen): nucleus alone (temp 1.0, top-p 0.95) stops the collapse but under-produces calls (sparse);
+  **temp 1.1 + top-p 0.97 + repetition-penalty 1.4 over a 135-token window restores the full discrete
+  multi-call structure matching the data** (bigram diversity 0.99 vs 0.90 baseline). RECOMMENDATION for
+  generation/demos: use nucleus + a repetition penalty, not low-temp top-k. `scripts/eval_generate_megatron.py`
+  now supports `--top-p`, `--rep-penalty`, `--rep-window`. (Longer-horizon robustness could also be
+  improved by a codebook-delay pattern instead of the flat 9-way interleave, or scheduled-sampling
+  fine-tuning — not yet tried.)
 - **2026-12-29 (GENERATION VERIFIED GOOD — earlier "horizontal-band" finding was a RECONSTRUCTION BUG,
   NOT the model):** Debugged the best checkpoint's generation on GPU with the REAL Megatron model
   (`scripts/eval_generate_megatron.py`, built via the training recipe + Megatron dist-checkpoint loader).
