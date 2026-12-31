@@ -1,0 +1,106 @@
+# Scheduled-sampling fine-tune of the 8K hybrid — Direction 2b (BLOCK / MULTI-STEP
+# ROLLOUT) of docs/exposure_bias_experiments.md.
+#
+# ── WHY (2026-12-30) ──
+# Both single-step two-pass attempts (temp 1.0, then temp 0.6) FAILED to fix the
+# free-running drift (see the handoff changelog / exposure_bias doc). The likely
+# root limitation: single-step two-pass replaces positions INDEPENDENTLY and never
+# exposes the model to a SUSTAINED self-generated (drifted) context — which is the
+# actual failure mode. This run instead generates a CONTIGUOUS block of K tokens
+# autoregressively from the model's own samples (each conditioned on the previous
+# ones), splices that drifted block into the input, and trains pass 2 to predict the
+# true continuation. Keeps the low pass-1 temperature (0.6) that fixed the attempt-2
+# clean-tone lock-in.
+#
+# ── CAVEAT (timescale) ──
+# True free-running collapse sets in over ~1 s ≈ 86 DAC timesteps ≈ ~774 tokens.
+# K sequential full forwards is intractable at that length on one RTX 5070 Ti, so K
+# is a modest compromise (32 tokens ≈ 3.5 timesteps ≈ 0.4 s). This gives SOME
+# sustained drift — strictly more self-context than the single-step runs — but is
+# well below the full collapse timescale. If K=32 helps directionally, a larger K or
+# a KV-cached generator would be the follow-up.
+#
+# ── CHECKPOINT SAFETY ──
+#   * WARMSTART (weights only) from the READ-ONLY symlink runs/_warmstart_schedsamp_src
+#     (same source as the prior attempts; originals never written).
+#   * Writes to a FRESH dir runs/finetune_schedsamp_hybrid_8k_block. Never resumes
+#     into or overwrites any existing run dir.
+#
+# ── REQUIRES the custom forward step + block env vars ──
+#   Pass --forward-step src.training.scheduled_sampling_step:forward_step.
+#   SCHED_SAMP_BLOCK_K>0 switches the step into block-rollout mode; there, p is the
+#   PER-ITERATION probability of activating a rollout (most iters stay cheap teacher
+#   forcing). Activated iters cost ~BLOCKS_PER_SEQ*K extra no_grad forwards.
+#
+# Launch (detached in nemo26) + keeper:
+#   docker exec nemo26 mkdir -p /work/runs/finetune_schedsamp_hybrid_8k_block
+#   docker exec -d nemo26 bash -lc 'cd /work && \
+#     PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+#     SCHED_SAMP_START_P=0.0 SCHED_SAMP_END_P=0.3 SCHED_SAMP_RAMP_ITERS=1500 \
+#     SCHED_SAMP_TEMP=0.6 SCHED_SAMP_BLOCK_K=32 SCHED_SAMP_BLOCKS_PER_SEQ=1 \
+#     torchrun --nproc_per_node=1 scripts/train_megatron.py \
+#     configs/megatron/nemotron_h_small_schedsamp_finetune8k_block.yaml \
+#     --forward-step src.training.scheduled_sampling_step:forward_step \
+#     > runs/finetune_schedsamp_hybrid_8k_block/train.log 2>&1'
+#   docker exec -d nemo26 bash -lc 'cd /work && \
+#     python scripts/megatron_keep_best.py runs/finetune_schedsamp_hybrid_8k_block \
+#     > runs/finetune_schedsamp_hybrid_8k_block/keep_best.log 2>&1'
+#
+# COST: base teacher-forcing iters ~11.5 s; an ACTIVATED iter adds ~K no_grad
+#       forwards (K=32). Iteration time is therefore highly variable; the first
+#       status read gives the real s/iter. Rough budget ~16-24 h at these settings.
+backbone: nemotron_h_nano
+scale: small
+
+model:
+  recipe: nemotron_3_nano_pretrain_config
+  vocab_size: 9219
+  seq_length: 8192
+  hidden_size: 512
+  num_attention_heads: 8
+  kv_channels: 64
+  ffn_hidden_size: 1024
+  num_moe_experts: 4                 # MUST match the warmstart checkpoint's arch
+  moe_router_topk: 2
+  moe_ffn_hidden_size: 512
+  moe_aux_loss_coeff: 1.0e-2
+  mamba_num_heads: 8                 # MUST match the warmstart checkpoint's arch
+  mamba_head_dim: 64
+  mamba_state_dim: 128
+  moe_token_dispatcher_type: alltoall
+  moe_flex_dispatcher_backend: null
+
+parallelism:
+  tensor_model_parallel_size: 1
+  pipeline_model_parallel_size: 1
+  context_parallel_size: 1
+  expert_model_parallel_size: 1
+
+precision:
+  mode: bf16
+
+training:
+  train_iters: 2000
+  micro_batch_size: 1
+  global_batch_size: 32
+  lr: 2.0e-5                          # low — nudge the trained weights, don't reset them
+  min_lr: 2.0e-6
+  warmup_iters: 100
+  lr_decay_style: cosine
+  save_interval: 500
+  eval_interval: 500
+  most_recent_k: 3
+  optimizer: muon
+  muon_momentum: 0.95
+  use_distributed_optimizer: false
+
+resume:
+  finetune: true                     # weights only; fresh optim/scheduler/iteration
+  pretrained_checkpoint: runs/_warmstart_schedsamp_src   # read-only symlink to best ckpt
+
+data:
+  data_path: data/megatron/humpback_full
+  split: "99,1,0"
+
+output:
+  dir: runs/finetune_schedsamp_hybrid_8k_block

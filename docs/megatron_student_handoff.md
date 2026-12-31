@@ -256,6 +256,20 @@ For each: muon is the default; if a muon multi-GPU path errors, switch
 - Resume the paused gpt_moe 32K v3 (adam) or restart 32K with muon — TBD.
 
 ## Changelog
+- **2026-12-31 (SCHEDULED-SAMPLING BLOCK ROLLOUT, Direction 2b — NEGATIVE/mixed; see `docs/exposure_bias_experiments.md`):**
+  Extended `src/training/scheduled_sampling_step.py` with a block/multi-step rollout
+  (`SCHED_SAMP_BLOCK_K>0`): an activated iteration generates a contiguous K-token block
+  **autoregressively from the model's own samples** (sustained drift), splices it in, and
+  trains pass-2 against the true labels. Fine-tuned the 169.5 hybrid (`..._block.yaml`,
+  K=32, temp 0.6, 2000 iters, fresh dir `runs/finetune_schedsamp_hybrid_8k_block`).
+  **Teacher-forcing ppl held at baseline the whole run (no +10 tax the single-step runs
+  paid)** — val 168.9–174.1, guardrail ≈ pre-finetune. But generation is still
+  doc-dependent: doc 666 locks to a sustained ~1000 Hz tone, doc 1665 drifts to a ~600 Hz
+  band, doc 3589 is *better* than baseline. NET: best-behaved of the 3 scheduled-sampling
+  variants but does NOT reliably fix drift (tone-locks on 2/3 docs). Caveat: K=32 ≈ 0.4 s
+  is well below the ~1 s collapse timescale (large K intractable on 16 GB w/o a KV-cached
+  generator). **Stopping the scheduled-sampling line; production path = 32K gpt_moe +
+  config-C sampling.**
 - **2026-12-30 (SCHEDULED-SAMPLING FINE-TUNE — NEGATIVE, two attempts; see `docs/exposure_bias_experiments.md`):**
   Direction 2 (exposure bias): single-step two-pass scheduled sampling (`src/training/scheduled_sampling_step.py`)
   fine-tuned on the 169.5 hybrid (`runs/_warmstart_schedsamp_src`, lr 2e-5, 3000 iters, p ramp 0→0.15).

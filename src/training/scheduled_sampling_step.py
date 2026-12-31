@@ -26,6 +26,21 @@ Config via env vars (see docs/exposure_bias_experiments.md):
     SCHED_SAMP_START_P (0.0), SCHED_SAMP_END_P (0.15), SCHED_SAMP_RAMP_ITERS (1500),
     SCHED_SAMP_TEMP (1.0), SCHED_SAMP_FINE_FROM (-1), SCHED_SAMP_LOG_EVERY (200).
 
+Direction 2b (block / multi-step rollout) is enabled by setting
+``SCHED_SAMP_BLOCK_K`` > 0. Instead of replacing positions independently, each
+activated iteration generates a *contiguous* run of K tokens autoregressively
+from the model's OWN samples (each sampled token conditions on the previously
+sampled ones), splices that drifted block into the input, and trains pass 2 to
+predict the true continuation. This exposes the model to a SUSTAINED
+self-generated context — the actual free-running failure mode — which the
+single-step two-pass never does.
+
+    SCHED_SAMP_BLOCK_K (0 = single-step mode; >0 = block rollout, e.g. 16-64),
+    SCHED_SAMP_BLOCKS_PER_SEQ (1): number of rollout blocks spliced per sequence.
+In block mode ``p`` is the per-iteration probability of activating a rollout
+(so most iterations stay cheap teacher forcing); non-activated iters cost one
+pass, activated iters cost ~K extra no_grad forwards.
+
 At p==0 this is bit-identical to teacher forcing, so an early smoke run matches the
 vanilla loss. Validated for the single-GPU / no-packing / no-CP / no-pipeline path
 (how this model trained). This module imports nothing from the custom trainer.
@@ -73,6 +88,8 @@ class _Cfg:
         self.temp = max(1e-4, _env_float("SCHED_SAMP_TEMP", 1.0))
         self.fine_from = _env_int("SCHED_SAMP_FINE_FROM", -1)
         self.log_every = max(1, _env_int("SCHED_SAMP_LOG_EVERY", 200))
+        self.block_k = max(0, _env_int("SCHED_SAMP_BLOCK_K", 0))
+        self.blocks_per_seq = max(1, _env_int("SCHED_SAMP_BLOCKS_PER_SEQ", 1))
 
     def p_at(self, step: int) -> float:
         frac = min(1.0, max(0.0, step / self.ramp_iters))
@@ -165,6 +182,59 @@ def _build_mixed_tokens(tokens, loss_mask, sampled, p, fine_from):
     return mixed
 
 
+def _pick_shared_start(s, k, loss_mask, device):
+    """Pick ONE block start (shared across the batch) so the rollout costs exactly
+    ``k`` forwards. The block occupies input positions [start, start+k) inside
+    [1, s). With a ``loss_mask`` we retry a few times for a window fully inside the
+    loss region of every sequence, falling back to a plain draw. Returns an int, or
+    -1 if no valid window exists."""
+    hi = s - k  # inclusive upper bound so start+k <= s
+    if hi < 1:
+        return -1
+    for _ in range(8):
+        start = int(torch.randint(1, hi + 1, (), device=device).item())
+        if loss_mask is None:
+            return start
+        if bool((loss_mask[:, start : start + k] > 0).all().item()):
+            return start
+    return start  # best-effort; masked positions are skipped at splice time
+
+
+def _rollout_block_tokens(model, forward_args, tokens, loss_mask, k, n_blocks, temp):
+    """Autoregressively generate ``n_blocks`` contiguous blocks of ``k`` self-sampled
+    tokens and splice them into a copy of ``tokens``. Within a block, each position j
+    is filled from the model's sample at logits position j-1, conditioned on
+    everything already placed (ground truth + previously generated block tokens) —
+    i.e. a SUSTAINED self-generated drift, not independent single-step replacement.
+
+    Each block uses ONE start shared across the batch, so cost is exactly k forwards
+    per block (n_blocks*k total), bounded and predictable. Runs under no_grad;
+    returns the mixed input [b, s]."""
+    b, s = tokens.shape
+    device = tokens.device
+    mixed = tokens.clone()
+    if s < 2 or k <= 0:
+        return mixed
+
+    args = dict(forward_args)
+    for _ in range(n_blocks):
+        start = _pick_shared_start(s, k, loss_mask, device)
+        if start < 0:
+            break
+        for pos in range(start, min(start + k, s)):
+            args["input_ids"] = mixed
+            logits = model(labels=None, **args)
+            logits_bsv = _as_bsv(logits, b, s)
+            sampled_col = _sample_next(logits_bsv[:, pos - 1 : pos, :], temp)[:, 0]  # [b]
+            if loss_mask is not None:
+                keep = loss_mask[:, pos] > 0
+                mixed[:, pos] = torch.where(keep, sampled_col, mixed[:, pos])
+            else:
+                mixed[:, pos] = sampled_col
+            del logits, logits_bsv, sampled_col
+    return mixed
+
+
 def forward_step(
     state,
     data_iterator: Iterable,
@@ -228,12 +298,24 @@ def forward_step(
     if not getattr(model, "training", True):
         p = 0.0
 
+    block_mode = _CFG.block_k > 0
+    # In block mode, p is the per-iteration probability of activating a rollout.
+    activate_block = False
+    if block_mode and p > 0.0 and getattr(model, "training", True):
+        activate_block = bool(torch.rand((), device=tokens.device).item() < p)
+
     if p > 0.0 and step != _LOGGED_AT and step % _CFG.log_every == 0:
         _LOGGED_AT = step
-        logger.info(
-            "scheduled_sampling: step=%d p=%.3f temp=%.2f fine_from=%d",
-            step, p, _CFG.temp, _CFG.fine_from,
-        )
+        if block_mode:
+            logger.info(
+                "scheduled_sampling[block]: step=%d p=%.3f temp=%.2f K=%d blocks/seq=%d active=%s",
+                step, p, _CFG.temp, _CFG.block_k, _CFG.blocks_per_seq, activate_block,
+            )
+        else:
+            logger.info(
+                "scheduled_sampling: step=%d p=%.3f temp=%.2f fine_from=%d",
+                step, p, _CFG.temp, _CFG.fine_from,
+            )
 
     forward_args = {
         "input_ids": tokens,
@@ -241,16 +323,26 @@ def forward_step(
         "attention_mask": attention_mask,
     }
 
-    if p > 0.0 and tokens is not None and tokens.dim() == 2 and tokens.shape[1] >= 2:
-        # Pass 1: teacher-forced logits, no graph, no aux-loss logging pollution.
+    do_mix = (
+        tokens is not None and tokens.dim() == 2 and tokens.shape[1] >= 2
+        and (activate_block if block_mode else p > 0.0)
+    )
+    if do_mix:
+        # Pass 1: generate the model's own tokens (no graph, no aux-loss pollution).
         aux_snapshot = _snapshot_aux_tracker()
         with torch.no_grad():
-            logits = model(labels=None, **forward_args)
-            b, s = tokens.shape
-            logits_bsv = _as_bsv(logits, b, s)
-            sampled = _sample_next(logits_bsv, _CFG.temp)
-            mixed = _build_mixed_tokens(tokens, loss_mask, sampled, p, _CFG.fine_from)
-            del logits, logits_bsv, sampled
+            if block_mode:
+                mixed = _rollout_block_tokens(
+                    model, forward_args, tokens, loss_mask,
+                    _CFG.block_k, _CFG.blocks_per_seq, _CFG.temp,
+                )
+            else:
+                logits = model(labels=None, **forward_args)
+                b, s = tokens.shape
+                logits_bsv = _as_bsv(logits, b, s)
+                sampled = _sample_next(logits_bsv, _CFG.temp)
+                mixed = _build_mixed_tokens(tokens, loss_mask, sampled, p, _CFG.fine_from)
+                del logits, logits_bsv, sampled
         _restore_aux_tracker(aux_snapshot)
         forward_args["input_ids"] = mixed
 

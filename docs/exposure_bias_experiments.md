@@ -233,3 +233,49 @@ than the 1.3× of the single-step version), so keep K modest (e.g. 16–64) and 
 block count per sequence small. Env additions (planned): `SCHED_SAMP_BLOCK_K`
 (block length; 0 = current single-step behavior), `SCHED_SAMP_BLOCKS_PER_SEQ`.
 Low pass-1 temp (0.6) carried over, since it at least removed the clean-tone lock.
+
+## Results — block / multi-step rollout (Direction 2b): NEGATIVE (mixed/doc-dependent)
+
+Implemented and run (2026-12-30 → 12-31). `scheduled_sampling_step.py` gained a
+block mode: when `SCHED_SAMP_BLOCK_K > 0`, an activated iteration generates a
+contiguous K-token block **autoregressively from the model's own samples** (each
+token conditioned on the previously generated ones — a *sustained* self-generated
+drift), splices it into the input, and runs pass 2 against the true labels. One
+start shared across the batch per block bounds the cost to exactly K no-grad
+forwards per block. In block mode `p` is the per-iteration activation probability,
+so most iterations stay cheap teacher forcing.
+
+**Run:** warmstart from the 169.5 hybrid best, fresh dir
+`runs/finetune_schedsamp_hybrid_8k_block`, lr 2e-5, 2000 iters, gbs 32, muon;
+`SCHED_SAMP_TEMP=0.6 BLOCK_K=32 BLOCKS_PER_SEQ=1`, p ramp 0→0.3 over 1500. Clean
+(0 NaN), ~13.5 h. Config `nemotron_h_small_schedsamp_finetune8k_block.yaml`; test
+driver `analysis/_schedsamp_test_block.sh`; outputs
+`analysis/sweep_C_hybrid_schedsamp_block/`. Tested the **final** `iter_0002000`.
+
+**Teacher-forcing ppl held at baseline the whole run** (val 171.7→168.9→174.1→172.3
+@500/1000/1500/2000; guardrail docs 3203/1780/9843 = 162.4/262.4/107.3 ≈
+pre-finetune 163.4/263.8/108.0). This is the one clear improvement over the
+single-step runs — **no +10 ppl tax.**
+
+**Generation (mild sampling, docs 666/1665/3589):**
+- **doc 666:** strong **sustained locked ~1000 Hz tone** 4.5–9 s — a lock-in, ≈ or
+  worse than the baseline's diffuse low band.
+- **doc 1665:** sustained ~600 Hz band in the back half (moderate drift; the ground
+  truth here is itself a low-frequency, quiet clip).
+- **doc 3589:** **better** than baseline — richer harmonic back-half calls, weaker
+  lock than `orig_mild`'s ~700 Hz band.
+- **config-C / 666:** the aggressive sampling breaks the strong tone but leaves a
+  persistent low band + scattered events, ≈ pre-finetune.
+- Bigram diversity a wash (~0.98–0.995), as before.
+
+**Conclusion:** block rollout at K=32 does **not** reliably fix the drift — it is the
+best-behaved of the three scheduled-sampling variants (no ppl penalty, helps 1 of 3
+docs) but still tone-locks on the other two. **Caveat:** K=32 ≈ 0.4 s is well below
+the ~1 s / ~774-token timescale at which collapse actually sets in; K sequential
+full forwards is intractable much longer on a 16 GB card without a KV-cached
+generator, so this rules out the *cheap* version, not block rollout at large K.
+
+**Overall (all three attempts): scheduled sampling — single-step temp 1.0,
+single-step temp 0.6, and block K=32 — does not reliably solve the autoregressive
+drift here. Stopping this line.** The production generation path remains the 32K
+gpt_moe + config-C sampling.
