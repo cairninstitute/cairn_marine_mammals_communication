@@ -181,3 +181,55 @@ multi-call structure **at lower temperature / weaker repetition penalty** than i
 needs today? Less reliance on aggressive sampling to avoid the attractor = win.
 Guardrail: held-out teacher-forcing ppl should not regress materially (scheduled
 sampling trades a little teacher-forced ppl for generation robustness; watch it).
+
+---
+
+## Results — single-step two-pass: NEGATIVE (two attempts, 2026-12-30/31)
+
+Two fine-tunes of the 8K hybrid best (ppl 169.5), identical except the pass-1
+sampling temperature. Both 3000 iters, lr 2e-5, p ramp 0→0.15 over 1500,
+warmstart from the read-only symlink, fresh output dirs (originals untouched).
+
+| | attempt 1 (temp 1.0) | attempt 2 (temp 0.6, "low-temp retry") |
+|---|---|---|
+| run dir | `runs/finetune_schedsamp_hybrid_8k` | `runs/finetune_schedsamp_hybrid_8k_lt` |
+| config | `nemotron_h_small_schedsamp_finetune8k.yaml` | `..._lowtemp.yaml` |
+| final val ppl | 179.6 | 178.9 |
+| teacher-forcing mean (3203/1780/9843) | ~189 | ~187 (pre-finetune ~178) |
+| gen outputs | `analysis/sweep_C_hybrid_schedsamp/` | `analysis/sweep_C_hybrid_schedsamp_lt/` |
+
+**What happened (generation, 2 s prompt + 8 s, docs 666/1665/3589):**
+- **Attempt 1 (temp 1.0):** under MILD sampling the model **collapsed to clean
+  steady tones** (doc 666: two locked bands ~700/1600 Hz) — *worse* than the
+  un-fine-tuned original under mild (which only drifts to a low band). Under
+  config-C ≈ pre-finetune.
+- **Attempt 2 (temp 0.6):** *fixed* the clean-tone lock-in (mild/666 no longer
+  locks), but did **not beat the original baseline** — mild still drifts to a
+  low-frequency band (doc 3589: sustained ~1000 Hz band from 2.5 s), and under
+  config-C it is actually *worse* than pre-finetune (persistent low band from 3 s).
+- Bigram diversity was a wash throughout (~0.97–0.997); it does not capture the
+  drift, so spectrograms were the judge.
+
+**Conclusion:** single-step two-pass scheduled sampling does **not** solve the
+drift at p=0.15 / 3000 iters; it costs ~+10 teacher-forcing ppl for no generation
+gain. Temperature of the pass-1 sample is not the lever.
+
+**Likely root limitation:** the single-step two-pass replaces positions
+*independently*, so the model never sees a *sustained* self-generated (drifted)
+context — which is exactly the failure mode. To expose sustained drift you need a
+**block / multi-step rollout**: generate a run of K tokens autoregressively (from
+the model's own samples), splice that block into the input, and train to predict
+the true continuation. That is the next experiment (see below). The 32K gpt_moe +
+config-C sampling remains the production generation path meanwhile.
+
+## Direction 2b — block / multi-step rollout (next experiment)
+
+Extend `scheduled_sampling_step.py` so that, with probability `p`, a contiguous
+**block** of length K is replaced by the model's own autoregressive continuation
+(K sequential sampled steps, each conditioned on the previous sample), rather than
+independent per-position replacement. This shows the model its own compounding
+drift and trains recovery from it. Cost: K extra forward passes per block (more
+than the 1.3× of the single-step version), so keep K modest (e.g. 16–64) and the
+block count per sequence small. Env additions (planned): `SCHED_SAMP_BLOCK_K`
+(block length; 0 = current single-step behavior), `SCHED_SAMP_BLOCKS_PER_SEQ`.
+Low pass-1 temp (0.6) carried over, since it at least removed the clean-tone lock.

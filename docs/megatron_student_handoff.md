@@ -256,6 +256,16 @@ For each: muon is the default; if a muon multi-GPU path errors, switch
 - Resume the paused gpt_moe 32K v3 (adam) or restart 32K with muon — TBD.
 
 ## Changelog
+- **2026-12-30 (SCHEDULED-SAMPLING FINE-TUNE — NEGATIVE, two attempts; see `docs/exposure_bias_experiments.md`):**
+  Direction 2 (exposure bias): single-step two-pass scheduled sampling (`src/training/scheduled_sampling_step.py`)
+  fine-tuned on the 169.5 hybrid (`runs/_warmstart_schedsamp_src`, lr 2e-5, 3000 iters, p ramp 0→0.15).
+  **Attempt 1 (sampling temp 1.0):** under MILD sampling the model collapsed to clean steady tones
+  (locked ~700/1600 Hz bands) — WORSE than the baseline — and val ppl rose ~10 (169.5 → ~180). **Attempt 2
+  (temp 0.6, "recommendation #1"):** fixed the clean-tone lock-in (final val 178.9) but still did NOT beat
+  the pre-finetune baseline — mild/config-C spectrograms still drift into a persistent low band. Conclusion:
+  single-step two-pass replaces positions *independently* and never exposes the model to a SUSTAINED
+  self-generated (drifted) context, so it doesn't address the drift. Both runs trained cleanly (0 NaN).
+  Existing deliverable checkpoints untouched. Next: block / multi-step rollout (Direction 2b).
 - **2026-12-29 (PERPLEXITY ≠ GENERATION QUALITY — 32K gpt_moe beats 169.5 hybrid as a generator):**
   Head-to-head using identical config-C sampling (temp 1.1, top-p 0.97, rep-penalty 1.4, window 135;
   2s prompt → 8s free-run) on multi-call docs 666/1665/3589. Compared the **8K hybrid** (nemotron_h,
