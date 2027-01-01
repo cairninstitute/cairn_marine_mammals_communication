@@ -118,34 +118,56 @@ def cmd_eval(model, ds, args):
               + "  ".join(f"cb{p}:{np.mean(agg[p]):.2f}" for p in range(N_CB)), flush=True)
 
 
+def _sample_next_token(logits_row, recent, temp, topk, top_p=0.0, rep_penalty=1.0, rep_window=0):
+    """Sample one next token from a [1, vocab] logits row, applying (in order) a
+    windowed repetition penalty, temperature, top-k and nucleus (top-p). ``recent``
+    is the 1-D tensor of recent token ids used by the repetition penalty. Operates on
+    a copy so the caller's tensor is untouched. Shared by the slow and KV-cached paths
+    so both sample identically."""
+    logits = logits_row.clone()
+    # repetition penalty over a recent window (discourages steady-tone loops)
+    if rep_penalty != 1.0 and rep_window > 0:
+        uniq = torch.unique(recent[-rep_window:])
+        sel = logits[0, uniq]
+        logits[0, uniq] = torch.where(sel > 0, sel / rep_penalty, sel * rep_penalty)
+    logits = logits / temp
+    if topk > 0:
+        v, _ = logits.topk(min(topk, logits.shape[-1]))
+        logits[logits < v[:, -1:]] = float("-inf")
+    if top_p and top_p < 1.0:
+        sorted_logits, sorted_idx = torch.sort(logits, descending=True, dim=-1)
+        cum = torch.cumsum(F.softmax(sorted_logits, dim=-1), dim=-1)
+        remove = cum > top_p
+        remove[..., 1:] = remove[..., :-1].clone()
+        remove[..., 0] = False
+        scatter_remove = remove.scatter(1, sorted_idx, remove)
+        logits[scatter_remove] = float("-inf")
+    return torch.multinomial(F.softmax(logits, dim=-1), 1)  # [1, 1]
+
+
 @torch.no_grad()
 def generate(model, prompt, n_new, temp, topk, top_p=0.0, rep_penalty=1.0, rep_window=0):
+    """SLOW reference generator: recomputes the full context every step (no KV cache).
+    O(n^2) in context length — kept for correctness validation of generate_cached."""
     ids = torch.tensor(prompt, dtype=torch.long, device="cuda").unsqueeze(0)
     for step in range(n_new):
         logits = forward_logits(model, ids)[:, -1, :]
-        # repetition penalty over a recent window (discourages steady-tone loops)
-        if rep_penalty != 1.0 and rep_window > 0:
-            recent = ids[0, -rep_window:]
-            uniq = torch.unique(recent)
-            sel = logits[0, uniq]
-            logits[0, uniq] = torch.where(sel > 0, sel / rep_penalty, sel * rep_penalty)
-        logits = logits / temp
-        if topk > 0:
-            v, _ = logits.topk(min(topk, logits.shape[-1]))
-            logits[logits < v[:, -1:]] = float("-inf")
-        if top_p and top_p < 1.0:
-            sorted_logits, sorted_idx = torch.sort(logits, descending=True, dim=-1)
-            cum = torch.cumsum(F.softmax(sorted_logits, dim=-1), dim=-1)
-            remove = cum > top_p
-            remove[..., 1:] = remove[..., :-1].clone()
-            remove[..., 0] = False
-            scatter_remove = remove.scatter(1, sorted_idx, remove)
-            logits[scatter_remove] = float("-inf")
-        tok = torch.multinomial(F.softmax(logits, dim=-1), 1)
+        tok = _sample_next_token(logits, ids[0], temp, topk, top_p, rep_penalty, rep_window)
         ids = torch.cat([ids, tok], dim=1)
         if (step + 1) % 200 == 0:
             print(f"    {step+1}/{n_new}", flush=True)
     return ids[0].cpu().numpy()
+
+
+# NOTE on KV-cached fast generation: the simple InferenceParams/StaticInferenceContext
+# stepping (prefill then single-token decode) does NOT produce causally-correct logits
+# in this Megatron-Bridge / TransformerEngine build — a multi-token prefill with
+# inference_context is non-causal within the chunk, and token-by-token decode from
+# offset 0 is also corrupted (verified: logits diverge from the full forward starting
+# at position 1). Correct KV-caching here requires the full StaticInferenceEngine
+# (block tables, initialize_attention_state, flash-decode kernels), whose stock sampler
+# also lacks the windowed repetition penalty config-C relies on. Until that is wired up,
+# generation uses the slow (correct) full-recompute path above.
 
 
 def cmd_generate(model, ds, args):

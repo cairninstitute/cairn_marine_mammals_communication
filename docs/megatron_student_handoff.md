@@ -12,6 +12,47 @@ the Changelog at the bottom.
 
 ---
 
+## 0. Known-good generation recipe (READ THIS BEFORE GENERATING)
+
+**Our validated, reproducible good whale-audio generation.** If a generation "drifts"
+or "collapses to a steady tone," **first check you used the exact checkpoint and flags
+below** — two silent mismatches (wrong checkpoint, wrong `--top-k`) once produced a
+completely false "the model is drift-prone / high-variance" conclusion (2026-12-31).
+It was the harness, not the model.
+
+| Thing | Exact value | Why it matters |
+|---|---|---|
+| **Checkpoint** | `runs/oneepoch_moe32k_muon/**best/iter_0009000**` | the **best-by-val** ckpt. NOT the final `iter_0009766` — different weights, generates worse. |
+| Config | `configs/megatron/gpt_moe_oneepoch32k_muon_6e4.yaml` | the 32K gpt_moe deliverable |
+| Sampling = **config-C** | `--temperature 1.1 --top-k 0 --top-p 0.97 --rep-penalty 1.4 --rep-window 135` | config-C is **pure nucleus**. You MUST pass `--top-k 0` explicitly — the script default is `80`, which silently narrows every step and degrades output. |
+| Prompt → gen | `--prompt-seconds 2 --gen-seconds 8` | ~2.4k-tok context total; well under the OOM/position limits |
+
+One-liner (inside the `nemo26` container, `cd /work`):
+```bash
+PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True torchrun --nproc_per_node=1 \
+  scripts/eval_generate_megatron.py generate \
+  --checkpoint runs/oneepoch_moe32k_muon/best/iter_0009000 \
+  --config configs/megatron/gpt_moe_oneepoch32k_muon_6e4.yaml \
+  --doc-indices 666 --prompt-seconds 2 --gen-seconds 8 \
+  --temperature 1.1 --top-k 0 --top-p 0.97 --rep-penalty 1.4 --rep-window 135 \
+  --out analysis/known_good_gen
+```
+Reproduction script: **`scripts/generate_known_good.sh`** (hardcodes all of the above).
+
+**Reference result (2026-12-31, `analysis/prod_control_fixed/`, all @ 2s→8s):** doc **666**
+reproduces the canonical good generation (discrete multi-call structure across the full 8s,
+bigram 0.994); **365631** and **355321** — which falsely looked like tone-lock collapses
+under the buggy harness — generate clean discrete upsweep calls with gaps (bigram 0.998/0.995);
+**126822** matches the GT's song-like undulation (0.997). 4/5 survey traces clearly good;
+the 5th (459419) doesn't collapse, it just under-produces this clip's unusual sustained
+~3.3 kHz band. Committed spectrogram: `analysis/known_good_666_spectrogram.png`.
+
+**Rule:** rank *training* by held-out ppl; rank *generation* by listening/spectrogram.
+Exposure-bias drift is real with the wrong sampling, but the production path
+(best ckpt + config-C) generates good audio.
+
+---
+
 ## 1. Environment (pin this)
 
 - **Container:** `nvcr.io/nvidia/nemo:26.10` — ships matched megatron-bridge 0.7.1 /
