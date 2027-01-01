@@ -1,0 +1,68 @@
+{
+  "config": {
+    "checkpoint": "runs/oneepoch_moe32k_muon/best/iter_0009000",
+    "config": "configs/megatron/gpt_moe_oneepoch32k_muon_6e4.yaml",
+    "data_prefix": "/work/data/megatron/humpback_full",
+    "traces": "666,355321,126822",
+    "n_draws": 5,
+    "prompt_seconds": 2.0,
+    "gen_seconds": 22.0,
+    "temperature": 1.1,
+    "top_k": 0,
+    "top_p": 0.97,
+    "rep_penalty": 1.4,
+    "rep_window": 135,
+    "seed_base": 1000,
+    "out": "/work/analysis/quality_stats"
+  },
+  "traces": {
+    "666": {
+      "prompt_ref_db": -62.79209160878986,
+      "active_threshold_db": -72.79209160878986,
+      "active_fraction_mean": 0.9860465116279069,
+      "active_fraction_std": 0.011392975547828756,
+      "first_half_active_mean": 0.9714285714285713,
+      "second_half_active_mean": 1.0,
+      "per_draw_active_fraction": [
+        0.9767441860465116,
+        1.0,
+        0.9767441860465116,
+        1.0,
+        0.9767441860465116
+      ],
+      "gen_seconds": 22.0
+    },
+    "355321": {
+      "prompt_ref_db": -56.921497762377165,
+      "active_threshold_db": -66.92149776237716,
+      "active_fraction_mean": 0.28837209302325584,
+      "active_fraction_std": 0.047886651818544186,
+      "first_half_active_mean": 0.5142857142857142,
+      "second_half_active_mean": 0.07272727272727272,
+      "per_draw_active_fraction": [
+        0.27906976744186046,
+        0.2558139534883721,
+        0.23255813953488372,
+        0.3023255813953488,
+        0.37209302325581395
+      ],
+      "gen_seconds": 22.0
+    },
+    "126822": {
+      "prompt_ref_db": -60.91354048112288,
+      "active_threshold_db": -70.91354048112288,
+      "active_fraction_mean": 0.9953488372093023,
+      "active_fraction_std": 0.009302325581395366,
+      "first_half_active_mean": 0.9904761904761905,
+      "second_half_active_mean": 1.0,
+      "per_draw_active_fraction": [
+        1.0,
+        0.9767441860465116,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "gen_seconds": 22.0
+    }
+  }
+}
