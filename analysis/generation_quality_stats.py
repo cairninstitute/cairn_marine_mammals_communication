@@ -142,6 +142,13 @@ def main():
         per_draw_first = [active_frac_sub(mat[i], first_idx) for i in range(mat.shape[0])]
         per_draw_second = [active_frac_sub(mat[i], second_idx) for i in range(mat.shape[0])]
 
+        # Threshold-INDEPENDENT summary: mean generated call-band power (dB) over the
+        # generated region, reported as absolute levels so runs with different prompt
+        # lengths (hence different active-thresholds) can be compared directly.
+        gen_mean_db = float(mean[gen_idx].mean()) if len(gen_idx) else float("nan")
+        gen_mean_db_first = float(mean[first_idx].mean()) if len(first_idx) else float("nan")
+        gen_mean_db_second = float(mean[second_idx].mean()) if len(second_idx) else float("nan")
+
         summary["traces"][str(tr)] = {
             "prompt_ref_db": prompt_ref,
             "active_threshold_db": thr,
@@ -150,6 +157,15 @@ def main():
             "first_half_active_mean": float(np.nanmean(per_draw_first)),
             "second_half_active_mean": float(np.nanmean(per_draw_second)),
             "per_draw_active_fraction": per_draw_active,
+            # absolute (threshold-free) generated call-band power, dB:
+            "gen_mean_db": gen_mean_db,
+            "gen_mean_db_first_half": gen_mean_db_first,
+            "gen_mean_db_second_half": gen_mean_db_second,
+            # raw curves for cross-run comparison:
+            "bin_times": [float(x) for x in T],
+            "gen_mean_curve_db": [float(x) for x in mean],
+            "gen_std_curve_db": [float(x) for x in std],
+            "prompt_seconds": args.prompt_seconds,
             "gen_seconds": args.gen_seconds,
         }
         print(f"trace {tr}: active_frac={np.mean(per_draw_active):.2f}+/-{np.std(per_draw_active):.2f} "
