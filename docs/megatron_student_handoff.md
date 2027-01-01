@@ -51,6 +51,29 @@ the 5th (459419) doesn't collapse, it just under-produces this clip's unusual su
 Exposure-bias drift is real with the wrong sampling, but the production path
 (best ckpt + config-C) generates good audio.
 
+### Fast KV-cached generation (`--fast`)
+
+`eval_generate_megatron.py generate --fast` uses a KV cache (prefill + single-token
+decode via Megatron's `StaticInferenceEngine` path) instead of recomputing the full
+context every step. **~47 tok/s, flat with context length** (vs the slow path's
+~17 tok/s early collapsing to ~1 tok/s past ~13k tokens, then OOM). This is what
+makes long continuations (up to the model's 32768-position ≈ 42 s cap) and multi-draw
+statistics practical. `FAST=1 scripts/generate_known_good.sh` enables it.
+
+**Two non-obvious requirements (cost real debugging — don't rediscover them):**
+1. **Attention backend must be `flash`** (the script forces this under `--fast`). The
+   default `auto` (TE fused) backend returns **non-causal logits when a KV cache is
+   attached** — prefill logits diverge from the plain forward by ~12 and an explicit
+   causal mask is ignored. `flash`/`unfused` are bit-identical to the plain forward.
+2. **Windowed repetition penalty isn't in Megatron's `SamplingParams`**, so we subclass
+   `TextGenerationController.sample_from_logits` to apply config-C's sampling
+   (`_sample_next_token`), tracking the running token window ourselves.
+
+Validated: teacher-forced decode logits match the plain forward to bf16 precision
+(mean |diff| ~0.16, ~91 % argmax; the misses are near-ties below the config-C sampling
+noise floor), and `--fast` audio quality matches the slow known-good result. The slow
+full-recompute path is kept as the correctness reference.
+
 ---
 
 ## 1. Environment (pin this)
@@ -297,6 +320,15 @@ For each: muon is the default; if a muon multi-GPU path errors, switch
 - Resume the paused gpt_moe 32K v3 (adam) or restart 32K with muon — TBD.
 
 ## Changelog
+- **2026-12-31 (KNOWN-GOOD GENERATION RECIPE + FAST KV-CACHE — see §0):** Root-caused a
+  false "32K gpt_moe is drift-prone / high-variance" conclusion to a test-harness bug (wrong
+  checkpoint `iter_0009766` instead of `best/iter_0009000`, and `top-k 80` instead of config-C's
+  `top-k 0`). The true recipe reproduces good audio on 5 traces. Pinned it in §0 +
+  `scripts/generate_known_good.sh`. Then implemented **fast KV-cached generation** (`--fast`):
+  ~47 tok/s flat with context (vs slow path's O(n²) collapse + OOM), by building with the
+  `flash` attention backend (the default `auto`/TE-fused backend is non-causal with a KV cache)
+  and subclassing the controller's sampler for config-C's windowed repetition penalty.
+  Validated to bf16 precision vs the slow path; audio quality matches.
 - **2026-12-31 (SCHEDULED-SAMPLING BLOCK ROLLOUT, Direction 2b — NEGATIVE/mixed; see `docs/exposure_bias_experiments.md`):**
   Extended `src/training/scheduled_sampling_step.py` with a block/multi-step rollout
   (`SCHED_SAMP_BLOCK_K>0`): an activated iteration generates a contiguous K-token block

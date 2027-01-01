@@ -19,16 +19,23 @@ DOCS="${1:-666}"
 PROMPT_S="${2:-2}"
 GEN_S="${3:-8}"
 OUT="${4:-analysis/known_good_gen}"
+# FAST=1 uses the KV-cached generator (~47 tok/s, flat with context, no O(n^2)
+# slowdown or OOM). Validated equivalent in quality to the slow path; use it for
+# longer horizons. Default is the slow full-recompute path that produced the
+# committed reference spectrogram (bit-for-bit reproducible draw with seed 0).
+FAST="${FAST:-0}"
 
 CKPT=runs/oneepoch_moe32k_muon/best/iter_0009000     # best-by-val, NOT final iter_0009766
 CFG=configs/megatron/gpt_moe_oneepoch32k_muon_6e4.yaml
 # config-C sampling (pure nucleus): top-k DISABLED, top-p 0.97, windowed rep-penalty.
 SAMPLING="--temperature 1.1 --top-k 0 --top-p 0.97 --rep-penalty 1.4 --rep-window 135"
+FAST_FLAG=""
+[ "$FAST" = "1" ] && FAST_FLAG="--fast"
 
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 torchrun --nproc_per_node=1 scripts/eval_generate_megatron.py generate \
   --checkpoint "$CKPT" --config "$CFG" \
   --doc-indices "$DOCS" --prompt-seconds "$PROMPT_S" --gen-seconds "$GEN_S" \
-  $SAMPLING --out "$OUT"
+  $SAMPLING $FAST_FLAG --out "$OUT"
 
 echo "known-good generation complete -> $OUT"
