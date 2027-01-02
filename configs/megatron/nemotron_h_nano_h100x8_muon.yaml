@@ -1,0 +1,24 @@
+# Nemotron-H (hybrid Mamba) on ONE 8×H100 (80GB) node — MUON variant of
+# nemotron_h_nano_h100x8. Muon runs on matrix params; adam on scalars.
+# The nemotron_h path now honors training.optimizer AND lr/scheduler (recipe
+# preset no longer overrides them), so this trains muon at the configured 3e-4.
+# Parallelism: TP2 × PP1 × CP2 = 4; DP = 2; EP2 divides DP2. OK. Hopper → fp8.
+# Submit:
+#   sbatch --nodes=1 --gres=gpu:8 scripts/launch_slurm.sh configs/megatron/nemotron_h_nano_h100x8_muon.yaml
+# If it OOMs at 32K, add to model: recompute_granularity: full, recompute_method: uniform,
+# recompute_num_layers: 1, cuda_graph_impl: full_iteration, cuda_graph_modules: [].
+# NOTE: muon + hybrid + TP/EP/CUDA-graph is UNVALIDATED on H100 (muon validated
+# single-GPU at 8K on the hybrid). If muon+dist-optimizer errors, set
+# use_distributed_optimizer: false.
+backbone: nemotron_h_nano
+scale: large
+model:
+  recipe: nemotron_3_nano_pretrain_config
+  vocab_size: 9219
+  seq_length: 32768
+  moe_token_dispatcher_type: alltoall
+parallelism: {tensor_model_parallel_size: 2, pipeline_model_parallel_size: 1, context_parallel_size: 2, expert_model_parallel_size: 2}
+precision: {mode: fp8}
+training: {train_iters: 50000, micro_batch_size: 1, global_batch_size: 32, lr: 3.0e-4, min_lr: 3.0e-5, warmup_iters: 1000, log_interval: 50, save_interval: 2000, eval_interval: 4000, optimizer: muon, muon_momentum: 0.95}
+data: {data_path: data/megatron/humpback_full, split: "99,1,0", dataloader_type: single}
+output: {dir: runs/nemotron_h_nano_h100x8_muon}

@@ -1,0 +1,22 @@
+# GPT-MoE sized for ONE 8×H100 (80GB) node — world_size = 8.
+# Parallelism: TP2 × PP1 × CP2 = 4 model-parallel; DP = 8/4 = 2; EP2 divides DP2. OK.
+# Hopper → fp8 (not nvfp4). Submit:
+#   sbatch --nodes=1 --gres=gpu:8 scripts/launch_slurm.sh configs/megatron/gpt_moe_h100x8.yaml
+# NOTE: parallelism is correct-by-construction for 8 GPUs but UNVALIDATED on H100.
+backbone: gpt_moe
+scale: large
+model:
+  vocab_size: 9219
+  seq_length: 32768
+  num_layers: 24
+  hidden_size: 2048
+  num_attention_heads: 16
+  ffn_hidden_size: 8192
+  num_moe_experts: 16
+  moe_router_topk: 2
+  moe_ffn_hidden_size: 2048
+parallelism: {tensor_model_parallel_size: 2, pipeline_model_parallel_size: 1, context_parallel_size: 2, expert_model_parallel_size: 2}
+precision: {mode: fp8}
+training: {train_iters: 50000, micro_batch_size: 1, global_batch_size: 32, lr: 3.0e-4, min_lr: 3.0e-5, warmup_iters: 1000, log_interval: 50, save_interval: 2000, eval_interval: 4000}
+data: {data_path: data/megatron/humpback_full, split: "99,1,0", dataloader_type: single}
+output: {dir: runs/gpt_moe_h100x8}

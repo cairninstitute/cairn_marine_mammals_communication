@@ -1,0 +1,91 @@
+# CONTINUE the shrunk hybrid-muon 8K run to ~one epoch — WARMSTART from iter_3000.
+#
+# The 3000-iter probe (runs/probe8k_nemotron_h_muon) reached val 5.315 / ppl 203 —
+# the first run to cross the old best (204), at 8K. This finishes the epoch.
+#
+# ── LAUNCH ONLY AFTER THE WEEK-LONG 32K RUN FINISHES ──
+# The single 16 GB card runs one job at a time; the 32K deliverable
+# (runs/oneepoch_moe32k_muon) has priority. Do not launch this while that is active.
+#
+# WHY WARMSTART (not a plain resume):
+#   - Extending a cosine schedule on a plain load_optim resume trips Megatron's
+#     scheduler-consistency assertion. A warmstart (finetune: loads weights only,
+#     fresh optimizer/scheduler/iteration=0) sidesteps that and gives a clean second
+#     cosine cycle, which typically helps. Trade-offs: muon momentum re-accumulates
+#     (fast) and the data iterator restarts from the top (re-sees early windows —
+#     negligible over 36k iters). This is a cosine-restart continuation, not a
+#     bit-exact resume.
+#
+# WHY lr 1.6e-3 (NOT the probe file's stale 3.0e-4):
+#   - The probe ACTUALLY trained at the recipe's 1.6e-3 (its config lr was ignored
+#     at launch, pre-plumbing-fix). ppl 203 came from the 1.6e-3 regime, so we match
+#     it here EXPLICITLY (today's fixed plumbing would otherwise honor a config 3e-4).
+#
+# COST: ~36,444 iters (one epoch @8K = 39,444; minus the 3000 already done) at
+#       ~11.5 s/iter ≈ 116 h ≈ 4.9 days on one RTX 5070 Ti.
+#
+# Launch (detached in nemo26) + keeper:
+#   docker exec nemo26 mkdir -p /work/runs/oneepoch_hybrid_muon_8k
+#   docker exec -d nemo26 bash -lc 'cd /work && \
+#     PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+#     torchrun --nproc_per_node=1 scripts/train_megatron.py \
+#     configs/megatron/nemotron_h_small_muon_oneepoch8k.yaml \
+#     > runs/oneepoch_hybrid_muon_8k/train.log 2>&1'
+#   docker exec -d nemo26 bash -lc 'cd /work && \
+#     python scripts/megatron_keep_best.py runs/oneepoch_hybrid_muon_8k \
+#     > runs/oneepoch_hybrid_muon_8k/keep_best.log 2>&1'
+backbone: nemotron_h_nano
+scale: small
+
+model:
+  recipe: nemotron_3_nano_pretrain_config
+  vocab_size: 9219
+  seq_length: 8192
+  hidden_size: 512
+  num_attention_heads: 8
+  kv_channels: 64
+  ffn_hidden_size: 1024
+  num_moe_experts: 4                 # shrunk to fit 16 GB (matches the probe)
+  moe_router_topk: 2
+  moe_ffn_hidden_size: 512
+  moe_aux_loss_coeff: 1.0e-2
+  mamba_num_heads: 8                 # shrunk to fit 16 GB (matches the probe)
+  mamba_head_dim: 64
+  mamba_state_dim: 128
+  moe_token_dispatcher_type: alltoall
+  moe_flex_dispatcher_backend: null
+
+parallelism:
+  tensor_model_parallel_size: 1
+  pipeline_model_parallel_size: 1
+  context_parallel_size: 1
+  expert_model_parallel_size: 1
+
+precision:
+  mode: bf16
+
+training:
+  train_iters: 36444                 # remaining to complete one 8K epoch (39,444 - 3,000)
+  micro_batch_size: 1
+  global_batch_size: 32
+  lr: 1.6e-3                          # MATCH the regime that produced ppl 203 (not the probe's stale 3e-4)
+  min_lr: 1.6e-4
+  warmup_iters: 500                  # gentle re-warm from the trained weights
+  lr_decay_style: cosine
+  save_interval: 2000
+  eval_interval: 2000
+  most_recent_k: 3
+  optimizer: muon
+  muon_momentum: 0.95
+  use_distributed_optimizer: false
+
+resume:
+  finetune: true                     # weights only; fresh optim/scheduler/iteration
+  pretrained_checkpoint: runs/probe8k_nemotron_h_muon   # loads latest = iter_3000
+
+data:
+  data_path: data/megatron/humpback_full
+  split: "99,1,0"
+
+output:
+  dir: runs/oneepoch_hybrid_muon_8k

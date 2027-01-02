@@ -1,0 +1,60 @@
+# One-epoch gpt_moe 32K, v3 — FRESH from-scratch run under the stable regime.
+#
+# History: v1 (runs/oneepoch_moe32k, gbs 4 / lr 3e-4, unregularized router) and
+# the warmstart retry2 both showed that the TINY gbs=4 was the instability
+# driver — v1 diverged ~iter 44-52k, a regularized retry diverged even earlier,
+# but the retry2 warmstart at gbs 32 / lr 2e-4 was rock-stable (grad norm ~0.3-0.5,
+# val improving) through the exact zone that killed the earlier runs. retry2
+# proved the fix but plateaued (~ppl 209) because it was anchored to v1's
+# old-regime weights. This v3 trains the whole model cleanly under the stable
+# regime from step 0 to get the best one-epoch model.
+#
+# Regime: gbs 32 (8x less gradient noise than the failed gbs=4), lr 3e-4 (the
+# larger batch tolerates the higher LR that was unstable only at gbs 4). Router
+# aux loss on (1e-2). One epoch = 9766 iters at gbs 32 over the ~10.24B-token
+# training split. Frequent eval/save (500) + best-keeper to catch any surprise.
+# Fallback if this ever regresses: retry2 best = iter 1000, val 5.344 (ppl 209).
+#
+# Launch (detached in nemo26) + keeper:
+#   docker exec nemo26 mkdir -p /work/runs/oneepoch_moe32k_v3
+#   docker exec -d nemo26 bash -lc 'cd /work && \
+#     PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+#     torchrun --nproc_per_node=1 scripts/train_megatron.py \
+#     configs/megatron/gpt_moe_oneepoch32k_v3.yaml \
+#     > runs/oneepoch_moe32k_v3/train.log 2>&1'
+#   docker exec -d nemo26 bash -lc 'cd /work && \
+#     python scripts/megatron_keep_best.py runs/oneepoch_moe32k_v3 \
+#     > runs/oneepoch_moe32k_v3/keep_best.log 2>&1'
+backbone: gpt_moe
+scale: small
+model:
+  vocab_size: 9219
+  seq_length: 32768
+  num_layers: 12
+  hidden_size: 768
+  num_attention_heads: 12
+  ffn_hidden_size: 3072
+  num_moe_experts: 8
+  moe_router_topk: 2
+  moe_ffn_hidden_size: 768
+  moe_aux_loss_coeff: 1.0e-2
+  recompute_granularity: full
+  recompute_method: uniform
+  recompute_num_layers: 1
+parallelism: {tensor_model_parallel_size: 1, pipeline_model_parallel_size: 1, context_parallel_size: 1, expert_model_parallel_size: 1}
+precision: {mode: bf16}
+training:
+  train_iters: 9766            # one epoch of the ~10.24B-token train split at gbs 32
+  micro_batch_size: 1
+  global_batch_size: 32        # 8x the failed gbs=4 -> ~8x less gradient noise (same VRAM)
+  lr: 3.0e-4
+  min_lr: 3.0e-5
+  warmup_iters: 1000
+  weight_decay: 0.1
+  log_interval: 25
+  use_distributed_optimizer: false
+  save_interval: 500
+  eval_interval: 500
+  most_recent_k: 3
+data: {data_path: data/megatron/humpback_full, split: "99,1,0", dataloader_type: single}
+output: {dir: runs/oneepoch_moe32k_v3}

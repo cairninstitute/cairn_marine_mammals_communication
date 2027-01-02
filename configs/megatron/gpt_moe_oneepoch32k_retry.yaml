@@ -1,0 +1,49 @@
+# Clean retry of the one-epoch gpt_moe 32K run (original: runs/oneepoch_moe32k).
+# The original diverged ~iter 48k-52k (val 5.33 -> 6.55) because the MoE router
+# was unregularized (moe_aux_loss_coeff defaulted to 0.0, load_balancing_loss=0).
+# This retry changes exactly ONE thing vs the original hyperparameters: the
+# router aux loss is turned on. Everything else (gbs, lr, iters, seq) is
+# identical so the fix is a clean test. Fresh output dir so it does NOT resume
+# from the diverged iter_52000 checkpoint.
+#
+# Run (detached, inside the nemo26 container, real data mounted at /realdata):
+#   docker exec -d nemo26 bash -lc 'cd /work && \
+#     PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+#     torchrun --nproc_per_node=1 scripts/train_megatron.py \
+#     configs/megatron/gpt_moe_oneepoch32k_retry.yaml'
+# Best-checkpoint keeper (run alongside, detached):
+#   docker exec -d nemo26 bash -lc 'cd /work && \
+#     python scripts/megatron_keep_best.py runs/oneepoch_moe32k_retry'
+backbone: gpt_moe
+scale: small
+model:
+  vocab_size: 9219
+  seq_length: 32768
+  num_layers: 12
+  hidden_size: 768
+  num_attention_heads: 12
+  ffn_hidden_size: 3072
+  num_moe_experts: 8
+  moe_router_topk: 2
+  moe_ffn_hidden_size: 768
+  moe_aux_loss_coeff: 1.0e-2   # router load-balancing ON (was 0.0 -> divergence)
+  recompute_granularity: full
+  recompute_method: uniform
+  recompute_num_layers: 1
+parallelism: {tensor_model_parallel_size: 1, pipeline_model_parallel_size: 1, context_parallel_size: 1, expert_model_parallel_size: 1}
+precision: {mode: bf16}
+training:
+  train_iters: 78127
+  micro_batch_size: 1
+  global_batch_size: 4
+  lr: 3.0e-4
+  min_lr: 3.0e-5
+  warmup_iters: 1000
+  weight_decay: 0.1
+  log_interval: 50
+  use_distributed_optimizer: false
+  save_interval: 2000
+  eval_interval: 4000
+  most_recent_k: 3             # keep last 3 iter_* dirs; best-by-val kept separately
+data: {data_path: data/megatron/humpback_full, split: "99,1,0", dataloader_type: single}
+output: {dir: runs/oneepoch_moe32k_retry}

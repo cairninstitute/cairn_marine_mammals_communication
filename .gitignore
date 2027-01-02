@@ -30,3 +30,5 @@ Thumbs.db
 
 # Local auth and caches
 .claude/
+orchestrate_32k.status
+orchestrate_32k.log

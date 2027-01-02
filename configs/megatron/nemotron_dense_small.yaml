@@ -1,0 +1,40 @@
+# Megatron/Nemotron track — dense decoder, SMALL (runs at today's scale)
+#
+# Opt-in track; see docs/rfcs/megatron-nemotron-track-rfc.md and
+# docs/megatron_training.md. Build the dataset first with
+#   python scripts/export_megatron_dataset.py <any audio config> \
+#       --output-prefix data/megatron/sanctsound_humpback_dac_9cb
+#
+# ~85M params, parallelism all = 1, BF16 — a single-GPU smoke test and the
+# comparison point against the custom + DDP baseline (PR #1).
+
+backbone: nemotron_dense
+scale: small
+
+model:
+  vocab_size: 9219          # 9×1024 + PAD/offset + SEP/gap (flattened DAC stream)
+  seq_length: 8192          # ~10.6s of audio at 775 interleaved tok/s
+  num_layers: 12
+  hidden_size: 768
+  num_attention_heads: 12
+  ffn_hidden_size: 3072
+
+parallelism:
+  tensor_model_parallel_size: 1
+  pipeline_model_parallel_size: 1
+  context_parallel_size: 1
+  expert_model_parallel_size: 1
+
+precision:
+  mode: bf16                # bf16 | fp8 (H100) | nvfp4 (Blackwell only)
+
+training:
+  train_iters: 20000
+  micro_batch_size: 1
+  global_batch_size: 32
+
+data:
+  data_path: data/megatron/sanctsound_humpback_dac_9cb   # export output prefix
+
+output:
+  dir: runs/megatron_nemotron_dense_small

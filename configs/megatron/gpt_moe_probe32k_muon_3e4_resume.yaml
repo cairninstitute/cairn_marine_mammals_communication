@@ -1,0 +1,53 @@
+# RESUME of Probe A — validates crash-recovery (the exact path the week-long run
+# would take if the box reboots mid-training). Identical to
+# gpt_moe_probe32k_muon_3e4.yaml but adds a `resume:` section that restores
+# optimizer + scheduler + iteration from the latest checkpoint in the run dir.
+#
+# Test procedure (during Probe A, once iter_200 exists):
+#   1. kill the train process:  docker exec nemo26 pkill -9 -f 'train_megatron.*probe32k_muon_3e4'
+#   2. relaunch with THIS config (keeper can keep running):
+#        docker exec -d nemo26 bash -lc 'cd /work && \
+#          PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+#          torchrun --nproc_per_node=1 scripts/train_megatron.py \
+#          configs/megatron/gpt_moe_probe32k_muon_3e4_resume.yaml \
+#          >> runs/probe32k_muon_3e4/train.log 2>&1'
+#   3. confirm the log shows it loading iter_000020x and continuing (iteration > 200),
+#      NOT restarting from 0. Then it runs on to 1000 = Arm A's full 3e-4 curve.
+backbone: gpt_moe
+scale: small
+model:
+  vocab_size: 9219
+  seq_length: 32768
+  num_layers: 12
+  hidden_size: 768
+  num_attention_heads: 12
+  ffn_hidden_size: 3072
+  num_moe_experts: 8
+  moe_router_topk: 2
+  moe_ffn_hidden_size: 768
+  moe_aux_loss_coeff: 1.0e-2
+  recompute_granularity: full
+  recompute_method: uniform
+  recompute_num_layers: 1
+parallelism: {tensor_model_parallel_size: 1, pipeline_model_parallel_size: 1, context_parallel_size: 1, expert_model_parallel_size: 1}
+precision: {mode: bf16}
+training:
+  train_iters: 1000
+  micro_batch_size: 1
+  global_batch_size: 32
+  lr: 3.0e-4
+  min_lr: 3.0e-5
+  warmup_iters: 300
+  weight_decay: 0.1
+  log_interval: 25
+  optimizer: muon
+  muon_momentum: 0.95
+  use_distributed_optimizer: false
+  save_interval: 200
+  eval_interval: 250
+  most_recent_k: 3
+resume:
+  load: runs/probe32k_muon_3e4    # restore from this run's own latest checkpoint
+  load_optim: true                # plain resume: optimizer + scheduler + iteration
+data: {data_path: data/megatron/humpback_full, split: "99,1,0", dataloader_type: single}
+output: {dir: runs/probe32k_muon_3e4}

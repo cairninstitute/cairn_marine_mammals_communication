@@ -1,0 +1,56 @@
+# ONE-EPOCH 32K DELIVERABLE — gpt_moe, MUON, lr 6e-4 (chosen only if probe B was clearly better AND clean).
+#
+# The week-long from-scratch run that targets the old best (ppl 204 / val 5.317,
+# a 32K gpt_moe adam model). Muon is the decisive optimizer (8K: ppl 235 vs adam
+# 354, ~3x efficiency). Same stable regime as v3 (gbs 32, warmup 1000, aux loss
+# 1e-2) but muon instead of adam. One epoch = 9766 iters at gbs 32 (~10.24B-token
+# train split), ~6.6 days on one RTX 5070 Ti at ~58 s/iter.
+#
+# Chosen by scripts/orchestrate_32k.sh unless the 6e-4 probe was clearly better
+# AND clean (then gpt_moe_oneepoch32k_muon_6e4.yaml runs instead).
+#
+# Launch (detached) + keeper:
+#   docker exec nemo26 mkdir -p /work/runs/oneepoch_moe32k_muon
+#   docker exec -d nemo26 bash -lc 'cd /work && \
+#     PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+#     torchrun --nproc_per_node=1 scripts/train_megatron.py \
+#     configs/megatron/gpt_moe_oneepoch32k_muon_6e4.yaml \
+#     > runs/oneepoch_moe32k_muon/train.log 2>&1'
+#   docker exec -d nemo26 bash -lc 'cd /work && \
+#     python scripts/megatron_keep_best.py runs/oneepoch_moe32k_muon \
+#     > runs/oneepoch_moe32k_muon/keep_best.log 2>&1'
+backbone: gpt_moe
+scale: small
+model:
+  vocab_size: 9219
+  seq_length: 32768
+  num_layers: 12
+  hidden_size: 768
+  num_attention_heads: 12
+  ffn_hidden_size: 3072
+  num_moe_experts: 8
+  moe_router_topk: 2
+  moe_ffn_hidden_size: 768
+  moe_aux_loss_coeff: 1.0e-2
+  recompute_granularity: full
+  recompute_method: uniform
+  recompute_num_layers: 1
+parallelism: {tensor_model_parallel_size: 1, pipeline_model_parallel_size: 1, context_parallel_size: 1, expert_model_parallel_size: 1}
+precision: {mode: bf16}
+training:
+  train_iters: 9766            # one epoch of the ~10.24B-token train split at gbs 32
+  micro_batch_size: 1
+  global_batch_size: 32
+  lr: 6.0e-4
+  min_lr: 6.0e-5
+  warmup_iters: 1000
+  weight_decay: 0.1
+  log_interval: 25
+  optimizer: muon
+  muon_momentum: 0.95
+  use_distributed_optimizer: false
+  save_interval: 500
+  eval_interval: 500
+  most_recent_k: 3             # rolling last-3 iter_* ; keep_best.py preserves best-by-val
+data: {data_path: data/megatron/humpback_full, split: "99,1,0", dataloader_type: single}
+output: {dir: runs/oneepoch_moe32k_muon}

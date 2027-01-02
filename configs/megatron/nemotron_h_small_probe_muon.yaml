@@ -1,0 +1,52 @@
+# 8K convergence probe — Nemotron-H nano hybrid (~250M), Muon. 3000-iter arm.
+# Same corpus (humpback_full) as the 32K v3 run, short schedule to read slope.
+backbone: nemotron_h_nano
+scale: small
+
+model:
+  recipe: nemotron_3_nano_pretrain_config
+  vocab_size: 9219
+  seq_length: 8192
+  hidden_size: 512
+  num_attention_heads: 8
+  kv_channels: 64
+  ffn_hidden_size: 1024
+  num_moe_experts: 4                # 8->4 to fit 8K on 16GB (frees MoE expert weights+optim)
+  moe_router_topk: 2
+  moe_ffn_hidden_size: 512
+  moe_aux_loss_coeff: 1.0e-2
+  mamba_num_heads: 8                 # 16->8 to fit 8K on 16GB (halves Mamba inner projection)
+  mamba_head_dim: 64
+  mamba_state_dim: 128
+  moe_token_dispatcher_type: alltoall
+  moe_flex_dispatcher_backend: null
+
+parallelism:
+  tensor_model_parallel_size: 1
+  pipeline_model_parallel_size: 1
+  context_parallel_size: 1
+  expert_model_parallel_size: 1
+
+precision:
+  mode: bf16
+
+training:
+  train_iters: 3000
+  micro_batch_size: 1
+  global_batch_size: 32
+  lr: 3.0e-4
+  min_lr: 3.0e-5
+  warmup_iters: 300
+  save_interval: 500
+  eval_interval: 500
+  most_recent_k: 3
+  optimizer: muon
+  muon_momentum: 0.95
+  use_distributed_optimizer: false
+
+data:
+  data_path: data/megatron/humpback_full
+  split: "99,1,0"
+
+output:
+  dir: runs/probe8k_nemotron_h_muon

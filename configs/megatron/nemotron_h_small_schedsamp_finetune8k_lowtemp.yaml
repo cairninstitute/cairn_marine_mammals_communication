@@ -1,0 +1,102 @@
+# Scheduled-sampling fine-tune of the 8K hybrid (Direction 2 of
+# docs/exposure_bias_experiments.md). Attacks exposure-bias drift by feeding the
+# model its own predictions during training (two-pass scheduled sampling).
+#
+# ── LOW-TEMP RETRY (2026-12-30) ──
+# The first attempt (SCHED_SAMP_TEMP=1.0, runs/finetune_schedsamp_hybrid_8k) did NOT
+# fix drift and arguably worsened it: under mild sampling the model collapsed to
+# locked steady tones. Hypothesis: temp=1.0 exposes the model to HIGH-entropy pass-1
+# samples, but the failure mode is a LOW-entropy collapse to tones — the exposure
+# didn't match the attractor. This retry samples pass-1 at LOW temp (0.6) so training
+# reproduces the actual drift the model falls into and learns to break out of it.
+# Single-variable change vs the first run: temp 1.0 -> 0.6; fresh output dir so the
+# first run's artifacts are retained; same warmstart source, lr, iters, p-schedule.
+#
+# ── CHECKPOINT SAFETY ──
+#   * WARMSTART (weights only) from a READ-ONLY symlinked copy of the best hybrid
+#     checkpoint at runs/_warmstart_schedsamp_src (set up once; see commands below).
+#     The original runs/oneepoch_hybrid_muon_8k/best/ is NEVER written.
+#   * Writes all new checkpoints to a FRESH dir runs/finetune_schedsamp_hybrid_8k_lt.
+#     It never resumes into or overwrites any existing run dir.
+#
+# ── REQUIRES the custom forward step ──
+#   Pass --forward-step src.training.scheduled_sampling_step:forward_step, and the
+#   SCHED_SAMP_* env vars (defaults are sensible; shown here explicit).
+#
+# One-time warmstart-source setup (leaves originals untouched):
+#   docker exec nemo26 bash -lc 'B=/work/runs/oneepoch_hybrid_muon_8k/best; \
+#     S=/work/runs/_warmstart_schedsamp_src; mkdir -p "$S"; \
+#     ln -sfn "$B/iter_0036000" "$S/iter_0036000"; \
+#     echo 36000 > "$S/latest_checkpointed_iteration.txt"'
+#
+# Launch (detached in nemo26) + keeper:
+#   docker exec nemo26 mkdir -p /work/runs/finetune_schedsamp_hybrid_8k_lt
+#   docker exec -d nemo26 bash -lc 'cd /work && \
+#     PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+#     SCHED_SAMP_START_P=0.0 SCHED_SAMP_END_P=0.15 SCHED_SAMP_RAMP_ITERS=1500 \
+#     SCHED_SAMP_TEMP=0.6 SCHED_SAMP_FINE_FROM=-1 \
+#     torchrun --nproc_per_node=1 scripts/train_megatron.py \
+#     configs/megatron/nemotron_h_small_schedsamp_finetune8k.yaml \
+#     --forward-step src.training.scheduled_sampling_step:forward_step \
+#     > runs/finetune_schedsamp_hybrid_8k_lt/train.log 2>&1'
+#   docker exec -d nemo26 bash -lc 'cd /work && \
+#     python scripts/megatron_keep_best.py runs/finetune_schedsamp_hybrid_8k_lt \
+#     > runs/finetune_schedsamp_hybrid_8k_lt/keep_best.log 2>&1'
+#
+# COST: 3000 iters at ~2x the hybrid's ~11.5 s/iter (two forwards) ≈ 23 s/iter
+#       ≈ 19 h on one RTX 5070 Ti. (Pass 1 is no_grad, so <2x in practice.)
+backbone: nemotron_h_nano
+scale: small
+
+model:
+  recipe: nemotron_3_nano_pretrain_config
+  vocab_size: 9219
+  seq_length: 8192
+  hidden_size: 512
+  num_attention_heads: 8
+  kv_channels: 64
+  ffn_hidden_size: 1024
+  num_moe_experts: 4                 # MUST match the warmstart checkpoint's arch
+  moe_router_topk: 2
+  moe_ffn_hidden_size: 512
+  moe_aux_loss_coeff: 1.0e-2
+  mamba_num_heads: 8                 # MUST match the warmstart checkpoint's arch
+  mamba_head_dim: 64
+  mamba_state_dim: 128
+  moe_token_dispatcher_type: alltoall
+  moe_flex_dispatcher_backend: null
+
+parallelism:
+  tensor_model_parallel_size: 1
+  pipeline_model_parallel_size: 1
+  context_parallel_size: 1
+  expert_model_parallel_size: 1
+
+precision:
+  mode: bf16
+
+training:
+  train_iters: 3000                  # short fine-tune; extend if it helps
+  micro_batch_size: 1
+  global_batch_size: 32
+  lr: 2.0e-5                          # low — nudge the trained weights, don't reset them
+  min_lr: 2.0e-6
+  warmup_iters: 100
+  lr_decay_style: cosine
+  save_interval: 500
+  eval_interval: 500
+  most_recent_k: 3
+  optimizer: muon
+  muon_momentum: 0.95
+  use_distributed_optimizer: false
+
+resume:
+  finetune: true                     # weights only; fresh optim/scheduler/iteration
+  pretrained_checkpoint: runs/_warmstart_schedsamp_src   # read-only symlink to best ckpt
+
+data:
+  data_path: data/megatron/humpback_full
+  split: "99,1,0"
+
+output:
+  dir: runs/finetune_schedsamp_hybrid_8k_lt

@@ -13,3 +13,8 @@ Information. https://doi.org/10.25921/saca-sp25.
 
 NOAA and NCEI do not endorse CAIRN Institute, Project DoLittle, or any
 product, service, or conclusion derived from this work.
+
+The optional Megatron/Nemotron training track depends on NVIDIA Megatron-Bridge,
+Megatron-Core, and Transformer Engine, each distributed under the Apache License,
+Version 2.0. These are optional dependencies installed only with the "megatron"
+extra and are not redistributed as part of this repository.

@@ -26,6 +26,13 @@ dependencies = [
 training = [
     "bitsandbytes>=0.43.0",
 ]
+# Opt-in Megatron/Nemotron training track (see docs/megatron_training.md).
+# Isolated from the base install; heavy, GPU/driver-specific, NVIDIA-only.
+megatron = [
+    "megatron-bridge",
+    "megatron-core",
+    "transformer-engine[pytorch]>=2.7.0",
+]
 audio-codec = [
     "dac>=0.4.0",
     "lac @ git+https://github.com/hugofloresgarcia/lac.git",

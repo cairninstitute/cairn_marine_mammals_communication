@@ -1,0 +1,40 @@
+# Megatron/Nemotron track — GPT-MoE, SMALL (mirrors the custom MoE design)
+#
+# Opt-in track; see docs/rfcs/megatron-nemotron-track-rfc.md.
+# Megatron-Core MoE (top-2 routing) at today's scale, parallelism all = 1, BF16.
+# Closest Megatron analogue of the released *_swa_moe / *_nsa_moe models, minus
+# the custom NSA attention and bias routing (not available in Megatron-Core).
+
+backbone: gpt_moe
+scale: small
+
+model:
+  vocab_size: 9219
+  seq_length: 8192
+  num_layers: 12
+  hidden_size: 768
+  num_attention_heads: 12
+  ffn_hidden_size: 3072
+  num_moe_experts: 8
+  moe_router_topk: 2
+  moe_ffn_hidden_size: 768
+
+parallelism:
+  tensor_model_parallel_size: 1
+  pipeline_model_parallel_size: 1
+  context_parallel_size: 1
+  expert_model_parallel_size: 1
+
+precision:
+  mode: bf16
+
+training:
+  train_iters: 20000
+  micro_batch_size: 1
+  global_batch_size: 32
+
+data:
+  data_path: data/megatron/sanctsound_humpback_dac_9cb
+
+output:
+  dir: runs/megatron_gpt_moe_small
